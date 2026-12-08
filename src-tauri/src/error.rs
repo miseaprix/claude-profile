@@ -21,6 +21,7 @@ pub const CODES: &[(&str, &str)] = &[
     ("env_missing", "The .env file cannot be read: {detail}"),
     ("env_incomplete", "Missing value in the .env file: {detail}"),
     ("env_bad_url", "ANTHROPIC_BASE_URL must start with http:// or https://: {detail}"),
+    ("gateway_config_invalid", "Claude's gateway settings cannot be read. They were left untouched: {detail}"),
 ];
 
 pub fn err<T>(code: &'static str, detail: impl std::fmt::Display) -> Result<T> {

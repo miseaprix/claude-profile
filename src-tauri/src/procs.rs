@@ -1,0 +1,95 @@
+//! Which Claude Desktop instances are open, and on which data folder.
+use crate::error::{Error, Result};
+use crate::profile::{Paths, Profile, Store};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Proc {
+    pub pid: i32,
+    pub app: PathBuf,
+    /// None: opened without `--user-data-dir`, so on the default profile.
+    pub data_dir: Option<PathBuf>,
+}
+
+/// Keeps main processes only: no helpers, no shell command that merely mentions Claude.
+pub fn parse(ps: &str) -> Vec<Proc> {
+    ps.lines().filter_map(parse_line).collect()
+}
+
+fn parse_line(line: &str) -> Option<Proc> {
+    let (pid, command) = line.trim_start().split_once(' ')?;
+    let (app, args) = command.trim_start().split_once(".app/Contents/MacOS/Claude")?;
+    let is_main = app.starts_with('/') && !app.contains("/Contents/") && !app.contains(" /");
+    if !is_main || !(args.is_empty() || args.starts_with(' ')) {
+        return None;
+    }
+    let data_dir = args.split_once("--user-data-dir=").map(|(_, v)| v.split(" --").next().unwrap_or(v).trim_end().into());
+    Some(Proc { pid: pid.parse().ok()?, app: format!("{app}.app").into(), data_dir })
+}
+
+pub fn list() -> Result<Vec<Proc>> {
+    let out = std::process::Command::new("/bin/ps").args(["-axww", "-o", "pid=,command="]).output()?;
+    if !out.status.success() {
+        return Err(Error::new("io", "ps"));
+    }
+    Ok(parse(&String::from_utf8_lossy(&out.stdout)))
+}
+
+pub fn running<'a>(procs: &'a [Proc], p: &Profile, paths: &Paths) -> Option<&'a Proc> {
+    let dir = p.desktop_dir.as_ref()?;
+    procs.iter().find(|x| match &x.data_dir {
+        Some(d) => d == dir,
+        None => p.is_default() && x.app == paths.claude_app,
+    })
+}
+
+/// Our copies opened without their options: they run on the default profile by mistake.
+pub fn strays<'a>(procs: &'a [Proc], store: &Store, paths: &Paths) -> Vec<(&'a Proc, String)> {
+    let owner = |x: &Proc| store.profiles.iter().find(|p| !p.is_default() && x.app.starts_with(paths.apps(&p.id)));
+    procs.iter().filter(|x| x.data_dir.is_none()).filter_map(|x| Some((x, owner(x)?.id.clone()))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::testing::*;
+
+    #[test]
+    fn instances_are_matched_to_their_profile() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let sup = p.app_support.display();
+        let ps = format!(
+            "    1 {claude}/Contents/MacOS/Claude\n\
+             \x20   2 {claude}/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper --type=gpu-process --user-data-dir={sup}/Claude\n\
+             \x20   3 /Applications/Claude-Gateway-Test.noindex/Claude-Gateway-Test.app/Contents/MacOS/Claude --user-data-dir={sup}/Claude-Gateway-Test --autre\n\
+             12345 {entreprise}/Claude Entreprise.app/Contents/MacOS/Claude\n\
+             \x20   5 /bin/bash -c open {claude}/Contents/MacOS/Claude --user-data-dir={sup}/Claude-Gateway\n\
+             \x20   6 /usr/sbin/cron\n",
+            claude = p.claude_app.display(),
+            entreprise = p.apps("entreprise").display(),
+        );
+        let procs = parse(&ps);
+        assert_eq!(procs.iter().map(|x| x.pid).collect::<Vec<_>>(), [1, 3, 12345]);
+
+        let mut s = Store::load(&p).unwrap();
+        let mut entreprise = profile(&p, "entreprise", "Entreprise");
+        entreprise.desktop_dir = Some(p.app_support.join("Claude-Gateway"));
+        let mut test = profile(&p, "test", "Test");
+        test.desktop_dir = Some(p.app_support.join("Claude-Gateway-Test"));
+        let mut terminal_only = profile(&p, "ollama", "Ollama");
+        terminal_only.desktop_dir = None;
+        for x in [&entreprise, &test, &terminal_only] {
+            s.insert(x.clone()).unwrap();
+        }
+
+        let pid = |x: &Profile| running(&procs, x, &p).map(|r| r.pid);
+        assert_eq!(pid(s.get("default").unwrap()), Some(1));
+        assert_eq!(pid(&entreprise), None);
+        assert_eq!(pid(&test), Some(3));
+        assert_eq!(pid(&terminal_only), None);
+
+        let stray: Vec<_> = strays(&procs, &s, &p).into_iter().map(|(x, id)| (x.pid, id)).collect();
+        assert_eq!(stray, [(12345, "entreprise".to_string())]);
+    }
+}
