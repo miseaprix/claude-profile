@@ -50,4 +50,6 @@ cargo test --manifest-path src-tauri/Cargo.toml
 pnpm tauri dev
 ```
 
-Polices : Space Grotesk et JetBrains Mono, licence OFL (`ui/fonts/`).
+## Licence
+
+MIT, voir `LICENSE`. Polices : Space Grotesk et JetBrains Mono, licence OFL (`ui/fonts/`).
