@@ -72,7 +72,7 @@ pub fn cli_command(p: &Profile, env: Option<&GatewayEnv>, args: &[OsString]) -> 
     c
 }
 
-fn gateway_env(p: &Profile) -> Result<Option<GatewayEnv>> {
+pub fn gateway_env(p: &Profile) -> Result<Option<GatewayEnv>> {
     match (p.kind, &p.env_file) {
         (Kind::Account, _) => Ok(None),
         (Kind::Gateway, Some(f)) => read_gateway_env(f).map(Some),
@@ -80,7 +80,7 @@ fn gateway_env(p: &Profile) -> Result<Option<GatewayEnv>> {
     }
 }
 
-fn create_private_dir(dir: &Path) -> Result<()> {
+pub fn create_private_dir(dir: &Path) -> Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     Ok(fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?)
 }

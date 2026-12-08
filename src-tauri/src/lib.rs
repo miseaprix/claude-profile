@@ -1,8 +1,11 @@
+pub mod cli;
 pub mod envfile;
 pub mod error;
 pub mod gateway;
+pub mod import;
 pub mod icon;
 pub mod launch;
 pub mod mac;
+pub mod manage;
 pub mod procs;
 pub mod profile;

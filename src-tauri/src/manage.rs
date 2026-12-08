@@ -1,0 +1,402 @@
+//! Creates, edits and removes profiles.
+use crate::error::{Result, err};
+use crate::profile::{Color, IconStyle, Kind, Paths, Profile, Store, write_private};
+use crate::{gateway, icon, launch, mac, procs};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Deserialize)]
+pub struct NewProfile {
+    /// None: derived from the name.
+    pub id: Option<String>,
+    pub name: String,
+    pub kind: Kind,
+    pub env_file: Option<PathBuf>,
+    pub color: Color,
+    pub badge: Option<Vec<u8>>,
+    pub copy_settings: bool,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Removal {
+    pub delete: Vec<PathBuf>,
+    pub trash: Vec<PathBuf>,
+    pub keep: Vec<PathBuf>,
+}
+
+pub fn slug(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.to_lowercase().chars() {
+        out.push_str(match c {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => "a",
+            'ç' => "c",
+            'è' | 'é' | 'ê' | 'ë' => "e",
+            'ì' | 'í' | 'î' | 'ï' => "i",
+            'ñ' => "n",
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' => "o",
+            'ù' | 'ú' | 'û' | 'ü' => "u",
+            'ÿ' | 'ý' => "y",
+            'œ' => "oe",
+            'æ' => "ae",
+            c if c.is_ascii_alphanumeric() => {
+                out.push(c);
+                continue;
+            }
+            _ if out.is_empty() || out.ends_with('-') => continue,
+            _ => "-",
+        });
+    }
+    let out = out.trim_end_matches('-');
+    if out.is_empty() { "profile".into() } else { out.into() }
+}
+
+fn dirs(paths: &Paths, id: &str) -> (PathBuf, PathBuf) {
+    (paths.app_support.join(format!("Claude-Profile-{id}")), paths.home.join(format!(".claude-{id}")))
+}
+
+fn free_id(paths: &Paths, store: &Store, name: &str) -> String {
+    let base = slug(name);
+    let free = |id: &String| {
+        let (desktop, config) = dirs(paths, id);
+        store.get(id).is_err() && !desktop.exists() && !config.exists()
+    };
+    std::iter::once(base.clone()).chain((2..).map(|n| format!("{base}-{n}"))).find(free).expect("endless")
+}
+
+pub fn create(paths: &Paths, n: NewProfile, exe: &Path) -> Result<String> {
+    Store::update(paths, |store| {
+        let id = n.id.unwrap_or_else(|| free_id(paths, store, &n.name));
+        let (desktop, config) = dirs(paths, &id);
+        let p = Profile {
+            id: id.clone(),
+            name: n.name,
+            kind: n.kind,
+            env_file: n.env_file.filter(|_| n.kind == Kind::Gateway),
+            color: n.color,
+            icon_style: if n.badge.is_some() { IconStyle::Badge } else { IconStyle::Color },
+            desktop_dir: Some(desktop.clone()),
+            config_dir: config.clone(),
+            imported: false,
+            last_dir: None,
+        };
+        store.insert(p.clone())?;
+        if let Some(dir) = [&desktop, &config].into_iter().find(|d| d.exists()) {
+            return err("dir_exists", dir.display());
+        }
+        launch::gateway_env(&p)?;
+        let finish = || {
+            write_icon(paths, &p, n.badge.as_deref())?;
+            mac::write_launcher(paths, &p, exe)?;
+            if n.copy_settings { copy_settings(&paths.home.join(".claude"), &config) } else { Ok(()) }
+        };
+        finish().inspect_err(|_| {
+            // Everything below was created a moment ago by this call.
+            let _ = fs::remove_file(paths.icon(&id));
+            let _ = mac::remove_launcher(paths, &id);
+            let _ = fs::remove_dir_all(&config);
+        })?;
+        Ok(id)
+    })
+}
+
+/// Without Claude Desktop there is nothing to draw on: the interface shows an initial instead.
+pub fn write_icon(paths: &Paths, p: &Profile, badge: Option<&[u8]>) -> Result<()> {
+    if !paths.claude_app.exists() {
+        return Ok(());
+    }
+    let badge = badge.map(icon::decode).transpose()?;
+    save_icon(paths, &p.id, &icon::compose(&icon::claude_icon(paths)?, p.color, badge.as_ref()))
+}
+
+pub fn save_icon(paths: &Paths, id: &str, img: &image::RgbaImage) -> Result<()> {
+    fs::create_dir_all(paths.root().join("icons"))?;
+    Ok(fs::write(paths.icon(id), icon::encode(img)?)?)
+}
+
+pub fn rename(paths: &Paths, id: &str, name: &str, exe: &Path) -> Result<()> {
+    Store::update(paths, |store| {
+        store.check_name(name, id)?;
+        let p = store.get_mut(id)?;
+        p.name = name.into();
+        // The copy itself is renamed at the next launch.
+        if p.desktop_dir.is_some() && !p.is_default() { mac::write_launcher(paths, p, exe) } else { Ok(()) }
+    })
+}
+
+pub fn change_icon(paths: &Paths, id: &str, color: Color, badge: Option<&[u8]>, exe: &Path) -> Result<()> {
+    Store::update(paths, |store| {
+        let p = store.get_mut(id)?;
+        p.color = color;
+        if p.is_default() {
+            return Ok(());
+        }
+        p.icon_style = if badge.is_some() { IconStyle::Badge } else { IconStyle::Color };
+        write_icon(paths, p, badge)?;
+        if let Some(app) = mac::current_copy(paths, id) {
+            mac::apply_icon(paths, id, &app)?;
+        }
+        if p.desktop_dir.is_some() { mac::write_launcher(paths, p, exe) } else { Ok(()) }
+    })
+}
+
+/// Copies personal settings, never credentials, history or sessions.
+pub fn copy_settings(from: &Path, to: &Path) -> Result<()> {
+    let Ok(from) = from.canonicalize() else {
+        return Ok(());
+    };
+    launch::create_private_dir(to)?;
+    copy_markdown(&from, to, &from.join("CLAUDE.md"), 0)?;
+    for dir in ["rules", "skills", "agents", "commands"] {
+        if let Ok(top) = from.join(dir).canonicalize() {
+            copy_tree(&from, &top, &top, &to.join(dir), &mut vec![])?;
+        }
+    }
+    let settings = fs::read(from.join("settings.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    if let Some(serde_json::Value::Object(mut v)) = settings {
+        v.remove("apiKeyHelper");
+        if let Some(env) = v.get_mut("env").and_then(|e| e.as_object_mut()) {
+            env.retain(|k, _| !k.starts_with("ANTHROPIC_"));
+        }
+        write_private(&to.join("settings.json"), serde_json::to_string_pretty(&v).unwrap_or_default().as_bytes())?;
+    }
+    Ok(())
+}
+
+/// Follows `@file.md` imports that stay inside `from`.
+fn copy_markdown(from: &Path, to: &Path, file: &Path, depth: u8) -> Result<()> {
+    let Ok(file) = file.canonicalize() else {
+        return Ok(());
+    };
+    let Ok(relative) = file.strip_prefix(from) else {
+        return Ok(());
+    };
+    let target = to.join(relative);
+    if depth > 5 || target.exists() || file.extension().is_none_or(|e| e != "md") {
+        return Ok(());
+    }
+    let text = fs::read_to_string(&file)?;
+    fs::create_dir_all(target.parent().unwrap_or(to))?;
+    fs::write(&target, &text)?;
+    for import in text.split_whitespace().filter_map(|w| w.strip_prefix('@')) {
+        copy_markdown(from, to, &file.parent().unwrap_or(from).join(import), depth + 1)?;
+    }
+    Ok(())
+}
+
+/// Copies real files, following links. Skips broken links, loops, and links
+/// that lead back to the rest of the Claude folder (credentials, sessions).
+fn copy_tree(root: &Path, top: &Path, from: &Path, to: &Path, stack: &mut Vec<PathBuf>) -> Result<()> {
+    let Ok(real) = from.canonicalize() else {
+        return Ok(());
+    };
+    if root.starts_with(&real) || (real.starts_with(root) && !real.starts_with(top)) || stack.contains(&real) {
+        return Ok(());
+    }
+    if real.is_file() {
+        fs::copy(&real, to)?;
+    } else if real.is_dir() {
+        fs::create_dir_all(to)?;
+        stack.push(real.clone());
+        for entry in fs::read_dir(&real)? {
+            let entry = entry?;
+            copy_tree(root, top, &entry.path(), &to.join(entry.file_name()), stack)?;
+        }
+        stack.pop();
+    }
+    Ok(())
+}
+
+fn data_dirs(p: &Profile) -> Vec<PathBuf> {
+    let desktop = p.desktop_dir.iter().flat_map(|d| [d.clone(), gateway::dir_3p(d)]);
+    desktop.chain([p.config_dir.clone()]).collect()
+}
+
+pub fn plan_removal(paths: &Paths, store: &Store, id: &str, keep_data: bool) -> Result<Removal> {
+    let p = store.get(id)?;
+    if p.is_default() {
+        return err("default_protected", "");
+    }
+    let data: Vec<_> = data_dirs(p).into_iter().filter(|d| d.exists()).collect();
+    if !keep_data {
+        let mut protected: Vec<PathBuf> = store.profiles.iter().filter(|x| x.id != id).flat_map(data_dirs).collect();
+        protected.extend(store.profiles.iter().filter_map(|x| x.env_file.clone()));
+        protected.push(paths.root());
+        // Overlap in either direction: a parent takes the folder along, a child empties part of it.
+        let unsafe_dir = |d: &&PathBuf| {
+            !d.starts_with(&paths.home) || paths.app_support.starts_with(d) || protected.iter().any(|x| x.starts_with(d) || d.starts_with(x))
+        };
+        if let Some(d) = data.iter().find(unsafe_dir) {
+            return err("dir_protected", d.display());
+        }
+    }
+    let mut delete = vec![paths.apps(id)];
+    if p.desktop_dir.is_some() {
+        delete.push(mac::launcher_path(paths, &p.name));
+    }
+    delete.retain(|d| d.exists());
+    let (trash, keep) = if keep_data { (vec![], data) } else { (data, vec![]) };
+    Ok(Removal { delete, trash, keep })
+}
+
+pub fn remove(paths: &Paths, id: &str, keep_data: bool) -> Result<()> {
+    let _opening = paths.lock(id)?;
+    Store::update(paths, |store| {
+        let plan = plan_removal(paths, store, id, keep_data)?;
+        let p = store.get(id)?;
+        let open = procs::list()?;
+        if procs::running(&open, p, paths).is_some() || open.iter().any(|x| x.app.starts_with(paths.apps(id))) {
+            return err("running", &p.name);
+        }
+        for dir in &plan.trash {
+            move_to_trash(dir)?;
+        }
+        mac::remove_launcher(paths, id)?;
+        if paths.apps(id).exists() {
+            fs::remove_dir_all(paths.apps(id))?;
+        }
+        let _ = fs::remove_file(paths.icon(id));
+        let _ = fs::remove_file(paths.run().join(format!("{id}.command")));
+        store.profiles.retain(|x| x.id != id);
+        Ok(())
+    })
+}
+
+fn move_to_trash(dir: &Path) -> Result<()> {
+    use trash::macos::{DeleteMethod, TrashContextExtMacos};
+    let mut t = trash::TrashContext::default();
+    // The other method drives the Finder, which needs a permission.
+    t.set_delete_method(DeleteMethod::NsFileManager);
+    t.delete(dir).or_else(|_| err("trash_failed", dir.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::testing::*;
+    use serde_json::{Value, json};
+
+    const EXE: &str = "/x/claude-profile";
+
+    fn new(id: Option<&str>, name: &str) -> NewProfile {
+        NewProfile { id: id.map(Into::into), name: name.into(), kind: Kind::Account, env_file: None, color: Color::Violet, badge: None, copy_settings: false }
+    }
+    fn put(file: PathBuf, text: &str) {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+
+    #[test]
+    fn slugs() {
+        assert_eq!(slug("Client Été 1"), "client-ete-1");
+        assert_eq!(slug("  R&D / Œuvre!! "), "r-d-oeuvre");
+        assert_eq!(slug("日本"), "profile");
+    }
+
+    #[test]
+    fn create_never_adopts_an_existing_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        fs::create_dir(p.home.join(".claude-secrets")).unwrap();
+        assert_eq!(create(&p, new(Some("secrets"), "S"), Path::new(EXE)).unwrap_err().code, "dir_exists");
+        assert_eq!(Store::load(&p).unwrap().profiles.len(), 1);
+        assert_eq!(create(&p, new(None, "Secrets"), Path::new(EXE)).unwrap(), "secrets-2");
+        assert_eq!(create(&p, new(None, "Default"), Path::new(EXE)).unwrap(), "default-2");
+    }
+
+    #[test]
+    fn failed_creation_leaves_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let mut n = new(None, "Gw");
+        n.kind = Kind::Gateway;
+        n.env_file = Some(d.path().join("none.env"));
+        n.copy_settings = true;
+        assert_eq!(create(&p, n, Path::new(EXE)).unwrap_err().code, "env_missing");
+        fs::create_dir_all(mac::launcher_path(&p, "Taken")).unwrap();
+        let mut n = new(None, "Taken");
+        n.copy_settings = true;
+        assert_eq!(create(&p, n, Path::new(EXE)).unwrap_err().code, "launcher_exists");
+        assert_eq!(Store::load(&p).unwrap().profiles.len(), 1);
+        assert!(!p.home.join(".claude-gw").exists() && !p.home.join(".claude-taken").exists());
+    }
+
+    #[test]
+    fn settings_are_copied_without_secrets() {
+        let d = tempfile::tempdir().unwrap();
+        let (from, to) = (d.path().join(".claude"), d.path().join("to"));
+        put(from.join("CLAUDE.md"), "@RTK.md\nvoir @../secret.md et @.credentials.json\n");
+        put(from.join("RTK.md"), "rtk @sub/deep.md");
+        put(from.join("sub/deep.md"), "deep @../RTK.md");
+        put(d.path().join("secret.md"), "s");
+        put(from.join(".credentials.json"), "s");
+        put(from.join("history.jsonl"), "s");
+        put(from.join("projects/a.jsonl"), "s");
+        for x in ["rules/a.md", "agents/b.md", "commands/c.md", "skills/s/SKILL.md"] {
+            put(from.join(x), x);
+        }
+        put(d.path().join("outside/SKILL.md"), "linked");
+        std::os::unix::fs::symlink(d.path().join("outside"), from.join("skills/linked")).unwrap();
+        std::os::unix::fs::symlink("nowhere", from.join("skills/broken")).unwrap();
+        std::os::unix::fs::symlink(&from, from.join("skills/loop")).unwrap();
+        std::os::unix::fs::symlink(from.join("skills"), from.join("skills/self")).unwrap();
+        put(from.join("settings.json"), &json!({"env": {"ANTHROPIC_API_KEY": "k", "FOO": "1"}, "apiKeyHelper": "x", "theme": "dark"}).to_string());
+
+        copy_settings(&from, &to).unwrap();
+        for x in ["CLAUDE.md", "RTK.md", "sub/deep.md", "rules/a.md", "agents/b.md", "commands/c.md", "skills/s/SKILL.md", "skills/linked/SKILL.md"] {
+            assert!(to.join(x).is_file(), "{x}");
+        }
+        assert!(!to.join("skills/linked").is_symlink());
+        for x in [".credentials.json", "history.jsonl", "projects", "secret.md", "skills/broken", "skills/self", "skills/loop/.credentials.json"] {
+            assert!(!to.join(x).exists(), "{x}");
+        }
+        let v: Value = serde_json::from_slice(&fs::read(to.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(v, json!({"env": {"FOO": "1"}, "theme": "dark"}));
+    }
+
+    #[test]
+    fn removal_protects_important_folders() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let mut s = Store::load(&p).unwrap();
+        assert_eq!(plan_removal(&p, &s, "default", true).unwrap_err().code, "default_protected");
+        let mut other = profile(&p, "other", "Other");
+        other.config_dir = p.home.join(".claude-x/nested");
+        s.insert(other).unwrap();
+        let env_dir = p.home.join(".claude-env");
+        for (i, dir) in [p.home.clone(), p.home.join(".claude"), p.app_support.clone(), p.app_support.join("Claude"), p.home.join(".claude-x"), p.home.join(".claude-x/nested/deeper"), "/".into(), d.path().join("outside"), env_dir.clone()].into_iter().enumerate() {
+            let id = format!("x{i}");
+            let mut x = profile(&p, &id, &id);
+            x.config_dir = dir.clone();
+            x.env_file = Some(env_dir.join("a.env"));
+            s.insert(x).unwrap();
+            fs::create_dir_all(&dir).unwrap();
+            assert_eq!(plan_removal(&p, &s, &id, false).map(|_| ()).unwrap_err().code, "dir_protected", "{dir:?}");
+            s.profiles.pop();
+        }
+    }
+
+    #[test]
+    fn removal_plan_and_kept_data() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let id = create(&p, new(None, "Client"), Path::new(EXE)).unwrap();
+        let data = [p.app_support.join("Claude-Profile-client"), p.app_support.join("Claude-Profile-client-3p"), p.home.join(".claude-client")];
+        data.iter().for_each(|x| fs::create_dir_all(x).unwrap());
+        fs::create_dir_all(p.apps(&id)).unwrap();
+        let s = Store::load(&p).unwrap();
+        let r = plan_removal(&p, &s, &id, false).unwrap();
+        assert_eq!((r.trash.as_slice(), r.keep.len()), (&data[..], 0));
+        let r = plan_removal(&p, &s, &id, true).unwrap();
+        assert_eq!((r.keep.as_slice(), r.trash.len()), (&data[..], 0));
+        assert!(mac::launcher_path(&p, "Client").exists());
+
+        rename(&p, &id, "Client B", Path::new(EXE)).unwrap();
+        assert!(mac::launcher_path(&p, "Client B").exists() && !mac::launcher_path(&p, "Client").exists());
+
+        remove(&p, &id, true).unwrap();
+        assert!(data.iter().all(|x| x.exists()));
+        assert!(!mac::launcher_path(&p, "Client B").exists() && !p.apps(&id).exists());
+        assert_eq!(Store::load(&p).unwrap().profiles.len(), 1);
+    }
+}

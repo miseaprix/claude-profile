@@ -30,6 +30,11 @@ pub const CODES: &[(&str, &str)] = &[
     ("claude_not_found", "The 'claude' command was not found in PATH{detail}"),
     ("stray_stuck", "A copy of Claude opened on the wrong profile does not close. Quit it, then try again: {detail}"),
     ("open_failed", "Claude did not open: {detail}"),
+    ("dir_exists", "This folder already exists, choose another id: {detail}"),
+    ("default_protected", "The default profile cannot be removed{detail}"),
+    ("running", "Quit this Claude first: {detail}"),
+    ("dir_protected", "This folder is protected or shared, it will not be moved to the trash: {detail}"),
+    ("trash_failed", "Moving to the trash failed. The profile was kept: {detail}"),
 ];
 
 pub fn err<T>(code: &'static str, detail: impl std::fmt::Display) -> Result<T> {
