@@ -65,8 +65,8 @@ function gauge(g, compact) {
     const bar = el("div", { className: "bar", role: "meter", ariaLabel: name, ariaValueMin: "0", ariaValueMax: "100", ariaValueNow: String(Math.round(g.remaining_pct)), ariaValueText: value }, fill);
     node.append(bar);
   }
-  const paceText = !known ? "" : pace ? t(pace > 0 ? "pace_ahead" : "pace_behind", { pct: percent(Math.abs(pace)) }) : t("pace_even");
-  const notes = g.state === "stale" ? [t("read_at", { when: when(g.at) })] : [paceText, t("resets", { when: when(g.resets_at) })];
+  const paceText = g.pace == null ? "" : pace ? t(pace > 0 ? "pace_ahead" : "pace_behind", { pct: percent(Math.abs(pace)) }) : t("pace_even");
+  const notes = g.state === "stale" ? [t("read_at", { when: when(g.at) })] : [paceText, g.resets_at && t("resets", { when: when(g.resets_at) })];
   if (compact && g.state !== "stale") node.title = notes.filter(Boolean).join(", ");
   else node.append(el("small", {}, ...notes.filter(Boolean).map((x) => el("span", { textContent: x }))));
   return node;
@@ -84,7 +84,7 @@ export function gaugesOf(p, compact) {
   const { gauges, problem } = p.left;
   const box = el("div", { className: "gauges" }, ...gauges.map((g) => gauge(g, compact)));
   if (problem === "login") box.append(connectButton(p));
-  else if (problem && !gauges.length) box.append(el("small", { textContent: problem === "loading" ? t("usage.loading") : `${t("unavailable")}. ${t(`usage.${problem}`)}` }));
+  else if (problem && (problem !== "loading" || !gauges.length) && !gauges.some((g) => g.state === "fresh")) box.append(el("small", { textContent: problem === "loading" ? t("usage.loading") : `${t("unavailable")}. ${t(`usage.${problem}`)}` }));
   return box;
 }
 

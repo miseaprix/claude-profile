@@ -428,6 +428,11 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     if !hidden {
         show_main(app);
     }
+    let paths = app.state::<Paths>();
+    for p in Store::load(&paths).map(|s| s.profiles).unwrap_or_default() {
+        let readings = usage::last(&paths, &p.id);
+        app.state::<Usage>().0.lock().unwrap().insert(p.id, Latest { readings, ..Latest::default() });
+    }
     let (send, pokes) = mpsc::channel();
     app.manage(Poker(Mutex::new(send)));
     let [a, b, c] = [(); 3].map(|_| app.clone());
@@ -466,13 +471,29 @@ fn fetch_usage(paths: &Paths, p: &Profile) -> Fetched {
     }
 }
 
+/// Keeps one entry per profile. True when a new one has to be read.
+fn follow(known: &mut HashMap<String, Latest>, ids: &[String]) -> bool {
+    known.retain(|id, _| ids.contains(id));
+    let before = known.len();
+    for id in ids {
+        known.entry(id.clone()).or_default();
+    }
+    known.len() > before
+}
+
+/// Changes when a number grows old or its period ends, even without a new reading.
+fn gauge_states(known: &HashMap<String, Latest>, ids: &[String], now: i64) -> Vec<usage::GaugeState> {
+    ids.iter().filter_map(|id| known.get(id)).flat_map(|l| &l.readings).map(|r| usage::gauge_state(r, now)).collect()
+}
+
+/// Timers stop while the Mac sleeps, the clock does not.
+fn woke_up(last_tick: i64, now: i64) -> bool {
+    now - last_tick > 30
+}
+
 fn read_usage(app: &AppHandle, pokes: &mpsc::Receiver<Poke>) {
     let paths = app.state::<Paths>().inner().clone();
     let known = app.state::<Usage>();
-    for p in Store::load(&paths).map(|s| s.profiles).unwrap_or_default() {
-        let readings = usage::last(&paths, &p.id);
-        known.0.lock().unwrap().insert(p.id, Latest { readings, ..Latest::default() });
-    }
     let mut often_until = Instant::now();
     loop {
         let store = Store::load(&paths);
@@ -490,13 +511,10 @@ fn read_usage(app: &AppHandle, pokes: &mpsc::Receiver<Poke>) {
                     }
                     known.0.lock().unwrap().entry(p.id.clone()).or_default().update(got);
                     let _ = changed(app);
+                    show_percent(app);
                 });
             }
         });
-        if let Ok(store) = &store {
-            known.0.lock().unwrap().retain(|id, _| store.get(id).is_ok());
-        }
-        show_percent(app);
         let signing_in = Instant::now() < often_until && known.0.lock().unwrap().values().any(|l| l.problem.as_deref() == Some("login"));
         let wait = if signing_in { Duration::from_secs(10) } else { store.map(|s| s.settings).unwrap_or_default().interval() };
         for p in pokes.recv_timeout(wait).into_iter().chain(pokes.try_iter()) {
@@ -567,7 +585,13 @@ fn watch(app: &AppHandle) {
     let mut guard = StrayGuard::default();
     let mut told: Vec<i32> = vec![];
     let mut last = None;
+    let mut last_tick = now();
     loop {
+        let tick = now();
+        if woke_up(last_tick, tick) {
+            poke(app, Poke::Now);
+        }
+        last_tick = tick;
         if let (Ok(store), Ok(open)) = (Store::load(&paths), procs::list()) {
             for (x, id) in procs::strays(&open, &store, &paths) {
                 let name = store.get(&id).map(|p| p.name.clone()).unwrap_or_default();
@@ -581,10 +605,20 @@ fn watch(app: &AppHandle) {
                 }
             }
             let running: Vec<bool> = store.profiles.iter().map(|p| procs::running(&open, p, &paths).is_some()).collect();
-            let now = Some((running, store.profiles));
-            if now != last {
+            let ids: Vec<String> = store.profiles.iter().map(|p| p.id.clone()).collect();
+            let (added, states) = {
+                let usage = app.state::<Usage>();
+                let mut known = usage.0.lock().unwrap();
+                (follow(&mut known, &ids), gauge_states(&known, &ids, tick))
+            };
+            if added {
+                poke(app, Poke::Now);
+            }
+            let seen = Some((running, store.profiles, states));
+            if seen != last {
                 let _ = changed(app);
-                last = now;
+                show_percent(app);
+                last = seen;
             }
         }
         std::thread::sleep(Duration::from_secs(3));
@@ -686,5 +720,29 @@ mod tests {
         for bad in ["https://evil.example", "https://github.com/miseaprix/claude-profile.evil", "file:///etc", "https://github.com/miseaprix/claude-profile-x/y"] {
             assert!(!is_project_page(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn numbers_expire_without_a_new_reading() {
+        let mut x = Latest::default();
+        x.update(Fetched::Ok(vec![usage::month_reading(1., Some(10.), 1_796_757_641)]));
+        let known = HashMap::from([("a".to_string(), x)]);
+        let ids = ["a".to_string()];
+        let at = |min: i64| gauge_states(&known, &ids, 1_796_757_641 + min * 60);
+        assert_eq!(at(0), at(10));
+        assert_ne!(at(0), at(16));
+        assert_ne!(at(16), at(60 * 24 * 40));
+        assert!(!woke_up(100, 103) && !woke_up(100, 120) && woke_up(100, 3700));
+    }
+
+    #[test]
+    fn new_profiles_are_read_and_removed_ones_forgotten() {
+        let mut known = HashMap::new();
+        assert!(follow(&mut known, &["a".into()]));
+        assert!(!follow(&mut known, &["a".into()]));
+        known.get_mut("a").unwrap().problem = None;
+        assert!(!follow(&mut known, &[]));
+        assert!(follow(&mut known, &["a".into()]));
+        assert_eq!(known["a"].problem.as_deref(), Some("loading"));
     }
 }

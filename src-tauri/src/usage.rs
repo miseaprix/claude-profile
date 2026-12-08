@@ -38,7 +38,8 @@ pub struct Reading {
     pub window: Window,
     /// None: a gateway without a budget, only the amount spent is known.
     pub used_pct: Option<f64>,
-    pub resets_at: i64,
+    /// None: the period starts with the next message.
+    pub resets_at: Option<i64>,
     pub used_usd: Option<f64>,
     pub limit_usd: Option<f64>,
     /// When it was read.
@@ -67,8 +68,11 @@ pub fn parse_claude(json: &Value, now: i64) -> Fetched {
     let read = |key: &str, window| {
         let w = &limits[key];
         let used = w["utilization_precise"].as_f64().or(w["utilization"].as_f64())?;
-        let resets_at = parse_time(w["resets_at"].as_str()?)?;
-        (resets_at > now).then_some(Reading { window, used_pct: Some(used), resets_at, used_usd: None, limit_usd: None, at: now })
+        let resets_at = match &w["resets_at"] {
+            Value::Null => None,
+            date => Some(parse_time(date.as_str()?)?),
+        };
+        resets_at.is_none_or(|t| t > now).then_some(Reading { window, used_pct: Some(used), resets_at, used_usd: None, limit_usd: None, at: now })
     };
     let readings: Vec<_> = [("five_hour", Window::FiveHour), ("seven_day", Window::SevenDay)].into_iter().filter_map(|(k, w)| read(k, w)).collect();
     if readings.is_empty() { Fetched::Unavailable("no_limits".into()) } else { Fetched::Ok(readings) }
@@ -84,8 +88,10 @@ pub fn parse_gateway_page(json: &Value, page: u32) -> Option<GatewayPage> {
     let rows = json["results"].as_array()?;
     let spend = rows.iter().map(|r| r["metrics"]["spend"].as_f64()).sum::<Option<f64>>()?;
     let meta = &json["metadata"];
-    let more = meta["has_more"].as_bool().unwrap_or(false) || meta["total_pages"].as_u64().is_some_and(|n| n > page as u64);
-    Some(GatewayPage { spend, more })
+    let (has_more, pages) = (meta["has_more"].as_bool(), meta["total_pages"].as_u64().map(|n| n > page as u64));
+    // Without either, the total could be cut short.
+    has_more.or(pages)?;
+    Some(GatewayPage { spend, more: has_more == Some(true) || pages == Some(true) })
 }
 
 fn month_start(t: i64) -> i64 {
@@ -105,7 +111,7 @@ pub fn month_reading(spend: f64, budget: Option<f64>, now: i64) -> Reading {
     Reading {
         window: Window::Month,
         used_pct: budget.map(|b| (spend / b * 10000.).round() / 100.),
-        resets_at: next_month(now),
+        resets_at: Some(next_month(now)),
         used_usd: Some(spend),
         limit_usd: budget,
         at: now,
@@ -121,7 +127,7 @@ pub enum GaugeState {
 }
 
 pub fn gauge_state(r: &Reading, now: i64) -> GaugeState {
-    if now >= r.resets_at {
+    if r.resets_at.is_some_and(|t| now >= t) {
         GaugeState::Unavailable
     } else if now - r.at > STALE_AFTER {
         GaugeState::Stale
@@ -132,9 +138,9 @@ pub fn gauge_state(r: &Reading, now: i64) -> GaugeState {
 
 /// Share of the period elapsed minus share used: positive means ahead.
 pub fn pace(r: &Reading, now: i64) -> Option<f64> {
-    let used = r.used_pct?;
-    let length = (r.window.minutes(r.resets_at) * 60) as f64;
-    let elapsed = ((length - (r.resets_at - now) as f64) / length * 100.).clamp(0., 100.);
+    let (used, resets_at) = (r.used_pct?, r.resets_at?);
+    let length = (r.window.minutes(resets_at) * 60) as f64;
+    let elapsed = ((length - (resets_at - now) as f64) / length * 100.).clamp(0., 100.);
     Some(elapsed - used)
 }
 
@@ -148,7 +154,7 @@ pub struct Gauge {
     pub remaining_usd: Option<f64>,
     pub used_usd: Option<f64>,
     pub limit_usd: Option<f64>,
-    pub resets_at: i64,
+    pub resets_at: Option<i64>,
     pub at: i64,
     pub pace: Option<f64>,
 }
@@ -233,7 +239,7 @@ pub fn append(paths: &Paths, id: &str, readings: &[Reading]) -> Result<()> {
 /// The most recent reading of each period.
 pub fn last(paths: &Paths, id: &str) -> Vec<Reading> {
     let text = fs::read_to_string(paths.usage(id)).unwrap_or_default();
-    let latest = |w| text.lines().rev().filter_map(parse_line).find(|r| r.window == w);
+    let latest = |w| text.lines().rev().take(50).filter_map(parse_line).find(|r| r.window == w);
     [Window::FiveHour, Window::SevenDay, Window::Month].into_iter().filter_map(latest).collect()
 }
 
@@ -251,14 +257,14 @@ mod tests {
         line["response"]["response"].clone()
     }
     fn reading(window: Window, used: Option<f64>, resets_at: i64, at: i64) -> Reading {
-        Reading { window, used_pct: used, resets_at, used_usd: None, limit_usd: None, at }
+        Reading { window, used_pct: used, resets_at: Some(resets_at), used_usd: None, limit_usd: None, at }
     }
 
     #[test]
     fn claude_reading_from_real_response() {
         let Fetched::Ok(r) = parse_claude(&usage_response(), AT) else { panic!() };
         assert_eq!(r.len(), 2);
-        assert_eq!((r[0].window, r[0].used_pct, r[0].resets_at, r[0].at), (Window::FiveHour, Some(14.), ts("2026-12-08T22:40:00Z"), AT));
+        assert_eq!((r[0].window, r[0].used_pct, r[0].resets_at, r[0].at), (Window::FiveHour, Some(14.), Some(ts("2026-12-08T22:40:00Z")), AT));
         assert_eq!((r[1].window, r[1].used_pct), (Window::SevenDay, Some(62.7)));
     }
 
@@ -298,7 +304,7 @@ mod tests {
 
     #[test]
     fn gateway_page_invalid() {
-        for j in [json!({}), json!({"results": [{"metrics": {}}]}), json!({"results": [{"metrics": {"spend": "3"}}]}), json!({"results": {}})] {
+        for j in [json!({}), json!({"results": []}), json!({"results": [], "metadata": {}}), json!({"results": [{"metrics": {}}]}), json!({"results": [{"metrics": {"spend": "3"}}]}), json!({"results": {}})] {
             assert!(parse_gateway_page(&j, 1).is_none(), "{j}");
         }
     }
@@ -307,7 +313,8 @@ mod tests {
     fn month_reading_budget() {
         let r = month_reading(14.81, Some(300.), AT);
         assert_eq!((r.window, r.used_pct, r.used_usd, r.limit_usd, r.at), (Window::Month, Some(4.94), Some(14.81), Some(300.), AT));
-        assert!(r.resets_at > AT && r.resets_at - AT < 32 * 86400);
+        let resets = r.resets_at.unwrap();
+        assert!(resets > AT && resets - AT < 32 * 86400);
     }
 
     #[test]
@@ -402,5 +409,18 @@ mod tests {
         assert_eq!(x.percent(Window::SevenDay, AT + 16 * 60), None);
         assert_eq!(x.percent(Window::SevenDay, ts("2026-12-09T00:00:00Z")), None);
         assert_eq!(x.percent(Window::Month, AT), None);
+    }
+
+    #[test]
+    fn idle_window_has_no_reset_time() {
+        let j = json!({"subscription_type": "max", "rate_limits_available": true, "rate_limits": {"five_hour": {"utilization": 0, "resets_at": null}}});
+        let mut x = Latest::default();
+        x.update(parse_claude(&j, AT));
+        let g = x.view(AT).gauges.remove(0);
+        assert_eq!((g.window, g.state, g.remaining_pct, g.resets_at, g.pace), (Window::FiveHour, GaugeState::Fresh, Some(100.), None, None));
+        assert_eq!(x.view(AT + 16 * 60).gauges[0].state, GaugeState::Stale);
+        // An unreadable date is not "no date".
+        let j = json!({"rate_limits": {"five_hour": {"utilization": 50, "resets_at": "soon"}}});
+        assert_eq!(parse_claude(&j, AT), Fetched::Unavailable("no_limits".into()));
     }
 }

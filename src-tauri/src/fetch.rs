@@ -113,18 +113,25 @@ fn curl(config: &str) -> Option<(u16, String)> {
 
 // ---- Gateways ----
 
-fn gateway_config(env: &GatewayEnv, page: u32, now: i64) -> String {
+fn gateway_config(env: &GatewayEnv, page: u32, now: i64, seconds: f64) -> String {
     let today = Local.timestamp_opt(now, 0).earliest().expect("valid time").date_naive();
     let start = today.with_day(1).expect("valid day");
     let url = format!("{}/user/daily/activity?start_date={start}&end_date={today}&page_size=100&page={page}", env.base_url.trim_end_matches('/'));
-    format!("url = {}\nheader = {}\n", quoted(&url), quoted(&format!("Authorization: Bearer {}", env.token)))
+    format!("url = {}\nheader = {}\nmax-time = {seconds:.3}\n", quoted(&url), quoted(&format!("Authorization: Bearer {}", env.token)))
 }
 
 /// What the key spent this month.
 pub fn gateway_usage(env: &GatewayEnv, budget: Option<f64>, now: i64) -> Fetched {
+    gateway_usage_within(env, budget, now, Duration::from_secs(20))
+}
+
+fn gateway_usage_within(env: &GatewayEnv, budget: Option<f64>, now: i64, limit: Duration) -> Fetched {
+    let end = Instant::now() + limit;
     let mut spend = 0.;
     for page in 1..=50 {
-        let Some((200, body)) = curl(&gateway_config(env, page, now)) else {
+        // Never 0: curl would wait forever.
+        let left = end.saturating_duration_since(Instant::now()).as_secs_f64().max(0.01);
+        let Some((200, body)) = curl(&gateway_config(env, page, now, left)) else {
             return unavailable("gateway_http");
         };
         let Some(got) = serde_json::from_str(&body).ok().and_then(|j| parse_gateway_page(&j, page)) else {
@@ -243,8 +250,8 @@ mod tests {
         assert!(!args.iter().any(|a| a.contains("sekret") || a.contains("Bearer") || ["-k", "--insecure", "-L"].contains(a)), "{args:?}");
         assert!(args.windows(2).any(|w| w == ["-K", "-"]));
         assert_eq!(
-            gateway_config(&env, 2, NOW),
-            "url = \"https://gw.test/user/daily/activity?start_date=2026-12-01&end_date=2026-12-08&page_size=100&page=2\"\nheader = \"Authorization: Bearer sekret\\\"\\\\x\"\n"
+            gateway_config(&env, 2, NOW, 7.5),
+            "url = \"https://gw.test/user/daily/activity?start_date=2026-12-01&end_date=2026-12-08&page_size=100&page=2\"\nheader = \"Authorization: Bearer sekret\\\"\\\\x\"\nmax-time = 7.500\n"
         );
     }
 
@@ -278,6 +285,26 @@ mod tests {
         assert_eq!(spend(vec![]), Fetched::Unavailable("gateway_http".into()));
         // A failure on page 2 must not show page 1 as the total.
         assert_eq!(spend(vec![(200, r#"{"results":[{"metrics":{"spend":10}}],"metadata":{"has_more":true}}"#), (500, "")]), Fetched::Unavailable("gateway_http".into()));
+    }
+
+    #[test]
+    fn gateway_has_one_deadline_for_all_pages() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        // Each page takes 0.7 s, and there is always another one.
+        std::thread::spawn(move || {
+            use std::io::Read;
+            while let Ok((mut s, _)) = server.accept() {
+                let _ = s.read(&mut [0; 4096]);
+                std::thread::sleep(Duration::from_millis(700));
+                let body = r#"{"results":[],"metadata":{"has_more":true}}"#;
+                let _ = write!(s, "HTTP/1.1 200 X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        let start = Instant::now();
+        let env = GatewayEnv { base_url: url, token: "t".into(), model: None };
+        assert_eq!(gateway_usage_within(&env, None, NOW, Duration::from_secs(2)), Fetched::Unavailable("gateway_http".into()));
+        assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
     }
 
     #[test]

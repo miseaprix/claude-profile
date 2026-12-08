@@ -38,11 +38,11 @@ pub fn read_gateway_env(path: &Path) -> Result<GatewayEnv> {
     Ok(env)
 }
 
-/// Monthly budget in dollars: the last usable `<SOMETHING>_BUDGET` of the file.
+/// Monthly budget in dollars: the last usable `<SOMETHING>_BUDGET` of the file, token budgets aside.
 pub fn budget(path: &Path) -> Option<f64> {
     let text = std::fs::read_to_string(path).ok()?;
     let keys = text.lines().rev().filter_map(|l| l.split_once('=')?.0.split_whitespace().last());
-    keys.filter(|k| k.ends_with("_BUDGET") && !k.starts_with('#')).find_map(|k| value(&text, k)?.parse().ok().filter(|b: &f64| b.is_finite() && *b > 0.))
+    keys.filter(|k| k.ends_with("_BUDGET") && !["#", "THINKING", "TOKEN"].iter().any(|x| k.contains(x))).find_map(|k| value(&text, k)?.parse().ok().filter(|b: &f64| b.is_finite() && *b > 0.))
 }
 
 pub fn readable_by_others(path: &Path) -> bool {
@@ -125,7 +125,7 @@ mod tests {
         };
         assert_eq!(of("A=1\n#export OLD_BUDGET=5\nexport TEAM_GPT_BUDGET=\"300\"\n"), Some(300.));
         assert_eq!(of("TEAM_BUDGET=300 # per month"), Some(300.));
-        for bad in ["X_BUDGET=abc", "X_BUDGET=-3", "X_BUDGET=0", "X_BUDGET=inf", "BUDGET_X=3"] {
+        for bad in ["X_BUDGET=abc", "X_BUDGET=-3", "X_BUDGET=0", "X_BUDGET=inf", "BUDGET_X=3", "MAX_THINKING_BUDGET=10000", "TOKEN_BUDGET=9"] {
             assert_eq!(of(bad), None, "{bad}");
         }
     }

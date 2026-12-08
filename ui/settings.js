@@ -3,6 +3,7 @@ import { $, connectButton, el, errorText, i18n, invoke, notice, run, start, t } 
 const PROJECT = "https://github.com/miseaprix/claude-profile";
 let state;
 let drawn;
+let drawnProfiles;
 
 // ---- Tabs ----
 
@@ -33,15 +34,16 @@ async function save(action) {
   try {
     await action();
   } catch (e) {
-    drawn = null;
+    drawn = drawnProfiles = null;
     draw(state);
     notice(errorText(e));
   }
 }
 const saveSettings = (change) =>
-  save(() => {
-    Object.assign(state.settings, change);
-    return invoke("set_settings", { settings: state.settings, autostart: $("#autostart").checked });
+  save(async () => {
+    const settings = { ...state.settings, ...change };
+    await invoke("set_settings", { settings, autostart: $("#autostart").checked });
+    state.settings = settings;
   });
 
 $("#autostart").onchange = () => saveSettings({});
@@ -81,14 +83,24 @@ function usageOf(p) {
   );
 }
 
+function drawProfiles() {
+  const shown = JSON.stringify([i18n.lang, state.profiles.map((p) => [p.id, p.name, p.usage, p.budget_usd, p.env_budget, p.left?.problem])]);
+  if (shown === drawnProfiles || document.activeElement?.type === "number") return;
+  drawnProfiles = shown;
+  $("#profiles").replaceChildren(...state.profiles.map(usageOf));
+}
+// A budget being typed is left alone until then.
+$("#profiles").addEventListener("focusout", () => setTimeout(drawProfiles));
+
 function draw(s) {
+  state = s;
   const times = s.profiles.flatMap((p) => p.left?.gauges.map((g) => g.at) ?? []);
   $("#last").textContent = times.length ? t("read_at", { when: new Intl.DateTimeFormat(i18n.lang, { hour: "2-digit", minute: "2-digit" }).format(Math.max(...times) * 1000) }) : "";
   // Readings arrive at any time: leave the controls alone unless something they show changed.
-  const shown = JSON.stringify([i18n.lang, s.settings, s.autostart, s.profiles.map((p) => [p.id, p.name, p.usage, p.budget_usd, p.env_budget, p.left?.problem])]);
-  if (shown === drawn || document.activeElement?.type === "number") return;
+  drawProfiles();
+  const shown = JSON.stringify([i18n.lang, s.settings, s.autostart, s.profiles.map((p) => [p.id, p.name, p.usage])]);
+  if (shown === drawn) return;
   drawn = shown;
-  state = s;
   $("#autostart").checked = s.autostart;
   $("#update-auto").checked = s.settings.update_check;
   fill("#lang", [["", t("system")], ...i18n.available], s.settings.lang ?? "");
@@ -97,7 +109,6 @@ function draw(s) {
   const { id, window } = s.settings.menubar ?? {};
   const choices = s.profiles.filter((p) => p.usage).flatMap((p) => (p.kind === "gateway" ? ["month"] : ["5h", "7d"]).map((w) => [`${p.id} ${w}`, `${p.name}, ${t(`window_${w}`)}`]));
   fill("#menubar", [["", t("none")], ...choices], id ? `${id} ${window}` : "");
-  $("#profiles").replaceChildren(...s.profiles.map(usageOf));
   document.querySelectorAll(".version").forEach((n) => (n.textContent = t("version", { version: i18n.version })));
 }
 
