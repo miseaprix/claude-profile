@@ -1,0 +1,29 @@
+# Essai Windows — 2026-12-08
+
+Claude Desktop 18.35363.2 (MSIX), Windows 11 Pro 26300, x64, sans droits administrateur. Profils vides, fausse passerelle locale, fausses clés. Le Claude de l'utilisateur est resté ouvert pendant tout l'essai.
+
+« Lu » : trouvé dans le code de Claude, pas observé.
+
+| Question | Constat | Conséquence |
+|---|---|---|
+| 1. Lancement direct de `WindowsApps\…\app\Claude.exe` | Marche avec `--user-data-dir`, sans administrateur, aussi depuis un processus extérieur à Claude. Le processus garde l'identité du paquet | Pas de copie |
+| 2. Instances côte à côte | Trois instances ensemble (habituelle + deux essais), données séparées | Approche retenue |
+| 2. Même profil lancé deux fois | Le second processus s'arrête seul | Pas de doublon, contrairement à macOS |
+| 2. Onglet Code et `CLAUDE_CONFIG_DIR` | **À vérifier** : il faut envoyer un message dans l'onglet Code | Bloquant pour le code |
+| Données sous `%APPDATA%` | Redirigées vers `%LOCALAPPDATA%\Packages\Claude_…\LocalCache\Roaming`, invisibles au chemin demandé depuis une autre app | Risque de les perdre si Claude est désinstallé : préférer un dossier hors de `AppData` |
+| Données hors de `AppData` | Écrites au vrai chemin | — |
+| 3. Configuration passerelle | Lu : `%LOCALAPPDATA%\Claude-3p`, quel que soit `--user-data-dir` ; toutes les données du mode passerelle y vont aussi. Le manifeste exclut ce dossier de la redirection | Ne jamais y écrire : le Claude habituel passerait en mode passerelle |
+| 3. Une passerelle par profil | Marche en donnant au processus son propre `LOCALAPPDATA` : configuration lue, données dans `<LOCALAPPDATA du profil>\Claude-3p`, vrai `Claude-3p` resté vide. `--user-data-dir` reste vide mais sert à reconnaître l'instance. Clé chiffrée par Claude (DPAPI) | Non documenté par Anthropic, peut changer |
+| 3. Effet sur les outils de l'onglet Code | **À vérifier** : ils peuvent hériter de ce `LOCALAPPDATA`. Parade essayée sur un des deux profils : `env.LOCALAPPDATA` dans son `settings.json` | — |
+| 3. Clés `SOFTWARE\Policies\Claude` | Absentes sur ce PC, priorité non testée | — |
+| 4. Barre des tâches | Un autre processus peut donner à la fenêtre un `AppUserModelID` et une icône (`SHGetPropertyStoreForWindow`) : accepté et relu. **À confirmer à l'œil** | À reposer à chaque nouvelle fenêtre |
+| 5. Mise à jour | Non observé. Le chemin contient la version ; le paquet est commun à toutes les instances | Chercher le chemin à chaque lancement |
+| 5. `disableAutoUpdates` | Respecté par les profils passerelle | — |
+| 5. Redémarrage après mise à jour | Non observé. Risque : un profil rouvert sans ses variables | Surveillance |
+| 6. Lien `claude://` | Non testé (accord nécessaire). Chaque instance réenregistre le même `Claude.exe -- "%1"`, sans `--user-data-dir` | Arrive probablement au Claude habituel, à confirmer |
+| 7. Cowork | Non testé. Un seul service `CoworkVMService` pour toutes les instances. Un projet dit que les données doivent être sous `%APPDATA%` et qu'une seule machine virtuelle tourne à la fois | À tester avec l'accord de l'utilisateur |
+
+## Pistes lues, sans rien exécuter
+
+- `fredless/claude-windows-multiprofile` : lancement direct, comme ici ; données sous `%APPDATA%` ; aiguillage de `claude://` par un gestionnaire à choisir dans les Paramètres. Rien sur la passerelle ni sur les groupes de la barre des tâches.
+- `sypnose-cloud/claude-desktop-multi` : copie de Claude avec droits administrateur, à refaire après chaque mise à jour. Son affirmation que Windows bloque le lancement direct est fausse sur ce PC.
