@@ -61,14 +61,14 @@ fn disc(badge: &RgbaImage) -> RgbaImage {
     d
 }
 
-fn sips(format: &str, from: &Path, to: &Path) -> Result<()> {
-    let ok = Command::new("/usr/bin/sips").args(["-s", "format", format]).arg(from).arg("--out").arg(to).output()?.status.success();
+fn sips(format: &str, resize: &[&str], from: &Path, to: &Path) -> Result<()> {
+    let ok = Command::new("/usr/bin/sips").args(["-s", "format", format]).args(resize).arg(from).arg("--out").arg(to).output()?.status.success();
     if ok && to.exists() { Ok(()) } else { err("icon_failed", from.display()) }
 }
 
 pub fn read_icns(icns: &Path) -> Result<RgbaImage> {
     let png = std::env::temp_dir().join(format!("claude-profile-{}.png", uuid::Uuid::new_v4()));
-    let img = sips("png", icns, &png).and_then(|_| load(&png));
+    let img = sips("png", &[], icns, &png).and_then(|_| load(&png));
     let _ = std::fs::remove_file(&png);
     img
 }
@@ -92,7 +92,8 @@ pub fn encode(img: &RgbaImage) -> Result<Vec<u8>> {
 }
 
 pub fn to_icns(png: &Path, out: &Path) -> Result<()> {
-    sips("icns", png, out)
+    // sips cannot write a 1024-pixel icns from a 72 dpi image.
+    sips("icns", &["-Z", "512"], png, out)
 }
 
 #[cfg(test)]
@@ -136,6 +137,15 @@ mod tests {
         assert_eq!(b.get_pixel(814, 814), &Rgba([255, 0, 0, 255]));
         assert_eq!(b.get_pixel(814, 640), &WHITE);
         assert_eq!(b.get_pixel(200, 200), &ORANGE);
+    }
+
+    #[test]
+    fn full_size_icon_becomes_icns() {
+        let d = tempfile::tempdir().unwrap();
+        let png = d.path().join("i.png");
+        std::fs::write(&png, encode(&base()).unwrap()).unwrap();
+        to_icns(&png, &d.path().join("i.icns")).unwrap();
+        assert_eq!(read_icns(&d.path().join("i.icns")).unwrap().get_pixel(250, 250)[0], 255);
     }
 
     #[test]

@@ -39,11 +39,14 @@ fn assignment(key: &str, value: &Path) -> OsString {
     s
 }
 
-pub fn desktop_command(_paths: &Paths, p: &Profile, app: &Path) -> Command {
+/// `new: false` shows the instance already running from `app`, and reopens its window if closed.
+pub fn desktop_command(p: &Profile, app: &Path, new: bool) -> Command {
     let mut c = Command::new("/usr/bin/open");
     clean_env(&mut c);
     // -n: the copies share Claude's bundle id, so a plain `open` could show one of them instead.
-    c.arg("-n");
+    if new {
+        c.arg("-n");
+    }
     match &p.desktop_dir {
         Some(dir) if !p.is_default() => {
             c.arg("--env").arg(assignment("CLAUDE_CONFIG_DIR", &p.config_dir));
@@ -98,6 +101,11 @@ fn wait_until(seconds: u64, done: impl Fn(&[procs::Proc]) -> bool) -> Result<boo
     }
 }
 
+fn run_open(mut c: Command) -> Result<()> {
+    let out = c.output()?;
+    if out.status.success() { Ok(()) } else { err("open_failed", String::from_utf8_lossy(&out.stderr).trim()) }
+}
+
 /// Opens the profile in Claude Desktop, or brings it to the front.
 /// Claude does not prevent two instances on the same data folder, so one opening runs
 /// at a time per profile, and it lasts until the new process is visible.
@@ -110,7 +118,7 @@ pub fn desktop(paths: &Paths, id: &str) -> Result<Opened> {
     };
     let procs = procs::list()?;
     if let Some(x) = procs::running(&procs, p, paths) {
-        mac::activate(x.pid);
+        run_open(desktop_command(p, &x.app, false))?;
         return Ok(Opened::Activated);
     }
     let app = if p.is_default() {
@@ -129,10 +137,7 @@ pub fn desktop(paths: &Paths, id: &str) -> Result<Opened> {
         create_private_dir(&p.config_dir)?;
         mac::ensure_copy(paths, p)?.0
     };
-    let out = desktop_command(paths, p, &app).output()?;
-    if !out.status.success() {
-        return err("open_failed", String::from_utf8_lossy(&out.stderr).trim());
-    }
+    run_open(desktop_command(p, &app, true))?;
     if !wait_until(10, |procs| procs::running(procs, p, paths).is_some())? {
         return err("open_failed", &p.name);
     }
@@ -193,8 +198,8 @@ pub fn terminal(paths: &Paths, id: &str) -> Result<()> {
     if let Some(t) = &store.settings.terminal {
         c.args(["-a", t]);
     }
-    let out = c.arg(&file).output()?;
-    if out.status.success() { Ok(()) } else { err("open_failed", String::from_utf8_lossy(&out.stderr).trim()) }
+    c.arg(&file);
+    run_open(c)
 }
 
 #[cfg(test)]
@@ -228,15 +233,19 @@ mod tests {
         let p = paths(d.path());
         let s = Store::load(&p).unwrap();
         let claude = p.claude_app.display().to_string();
-        let c = desktop_command(&p, s.get("default").unwrap(), &p.claude_app);
+        let c = desktop_command(s.get("default").unwrap(), &p.claude_app, true);
         // -n: the copies share Claude's bundle id, so a plain `open` could show one of them instead.
         assert_eq!(args(&c), ["/usr/bin/open", "-n", &claude]);
 
         let x = profile(&p, "entreprise", "Entreprise");
-        let c = desktop_command(&p, &x, Path::new("/copies/Claude Entreprise.app"));
+        let copy = Path::new("/copies/Claude Entreprise.app");
+        let c = desktop_command(&x, copy, true);
         let config = format!("CLAUDE_CONFIG_DIR={}", x.config_dir.display());
         let data = format!("--user-data-dir={}", x.desktop_dir.as_ref().unwrap().display());
         assert_eq!(args(&c), ["/usr/bin/open", "-n", "--env", &config, "/copies/Claude Entreprise.app", "--args", &data]);
+        // Already open: same command without -n, so it stays right even if Claude quits meanwhile.
+        let c = desktop_command(&x, copy, false);
+        assert_eq!(args(&c), ["/usr/bin/open", "--env", &config, "/copies/Claude Entreprise.app", "--args", &data]);
     }
 
     #[test]

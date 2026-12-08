@@ -129,9 +129,6 @@ pub fn write_launcher(paths: &Paths, p: &Profile, exe: &Path) -> Result<()> {
     let contents = app.join("Contents");
     fs::create_dir_all(contents.join("MacOS"))?;
     fs::create_dir_all(contents.join("Resources"))?;
-    if paths.icon(&p.id).exists() {
-        icon::to_icns(&paths.icon(&p.id), &contents.join("Resources/icon.icns"))?;
-    }
     let name = xml(&format!("Claude {}", p.name));
     let plist = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -148,7 +145,11 @@ pub fn write_launcher(paths: &Paths, p: &Profile, exe: &Path) -> Result<()> {
 "#,
         id = p.id
     );
+    // First: the identifier is what allows a half-written launcher to be removed.
     fs::write(contents.join("Info.plist"), plist)?;
+    if paths.icon(&p.id).exists() {
+        icon::to_icns(&paths.icon(&p.id), &contents.join("Resources/icon.icns"))?;
+    }
     let script = format!(
         "#!/bin/bash\nout=$({exe} app {id} 2>&1) || /usr/bin/osascript -e 'on run argv' -e 'display alert \"claude-profile\" message (item 1 of argv)' -e 'end run' -- \"$out\"\n",
         exe = sh(&exe.to_string_lossy()),
@@ -170,17 +171,9 @@ pub fn remove_launcher(paths: &Paths, id: &str) -> Result<()> {
     Ok(())
 }
 
-fn app_with_pid(pid: i32) -> Option<objc2::rc::Retained<objc2_app_kit::NSRunningApplication>> {
-    objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
-}
-
-pub fn activate(pid: i32) -> bool {
-    app_with_pid(pid).is_some_and(|a| a.activateWithOptions(objc2_app_kit::NSApplicationActivationOptions::ActivateAllWindows))
-}
-
 /// Asks the app to quit, as Cmd+Q does. Never forces.
 pub fn terminate(pid: i32) -> bool {
-    app_with_pid(pid).is_some_and(|a| a.terminate())
+    objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid).is_some_and(|a| a.terminate())
 }
 
 #[cfg(test)]
@@ -247,6 +240,17 @@ mod tests {
         let ok = |c: &mut Command| assert!(c.output().unwrap().status.success());
         ok(Command::new("plutil").arg("-lint").arg(app.join("Contents/Info.plist")));
         ok(Command::new("bash").arg("-n").arg(app.join("Contents/MacOS/launch")));
+    }
+
+    #[test]
+    fn half_written_launcher_can_be_removed() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        fs::create_dir_all(p.root().join("icons")).unwrap();
+        fs::write(p.icon("a"), "not an image").unwrap();
+        assert_eq!(write_launcher(&p, &profile(&p, "a", "A"), Path::new("/x")).unwrap_err().code, "icon_failed");
+        remove_launcher(&p, "a").unwrap();
+        assert!(!launcher_path(&p, "A").exists());
     }
 
     #[test]
