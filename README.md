@@ -1,12 +1,14 @@
 # claude-profile
 
-Plusieurs Claude côte à côte sur le même Mac : compte perso, passerelle API, clients. Chaque profil a son icône, ses conversations et son historique Claude Code.
+[Français](README.fr.md)
 
-Projet personnel, non affilié à Anthropic. macOS 14 ou plus. Windows et Linux sont prévus.
+Run several Claudes side by side on the same Mac: personal account, API gateway, clients. Each profile has its own icon, conversations and Claude Code history.
 
-## Installer
+Personal project, not affiliated with Anthropic. Requires macOS 14 or later. Windows and Linux are planned.
 
-Prérequis : Claude Desktop dans `/Applications`, Rust ≥ 1.94, Node et pnpm.
+## Install
+
+You need Claude Desktop in `/Applications`, Rust ≥ 1.94, Node and pnpm.
 
 ```bash
 pnpm install
@@ -14,42 +16,44 @@ pnpm tauri build --bundles app
 cp -R src-tauri/target/release/bundle/macos/claude-profile.app ~/Applications/
 ```
 
-## Utiliser
+## Use
 
-L'icône de la barre des menus liste les profils. Chaque profil est aussi dans Spotlight, sous « Claude <Nom> ».
+The menu bar icon lists your profiles. Each profile is also in Spotlight, as "Claude <Name>".
 
-En ligne de commande, avec `~/Applications/claude-profile.app/Contents/MacOS/claude-profile` :
+From the command line, with `~/Applications/claude-profile.app/Contents/MacOS/claude-profile`:
 
 ```text
 claude-profile list
-claude-profile add <id> [--name <nom>] [--gateway <fichier.env>] [--color <couleur>] [--badge <image>]
+claude-profile add <id> [--name <name>] [--gateway <file.env>] [--color <color>] [--badge <image>]
 claude-profile app <id>
-claude-profile cli <id> [-- arguments de claude]
+claude-profile cli <id> [-- claude arguments]
 claude-profile remove <id>
 ```
 
-Un fichier `.env` de passerelle contient `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` et, au choix, `CLAUDE_MODEL`. Il est lu, jamais exécuté.
+A gateway `.env` file contains `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` and, optionally, `CLAUDE_MODEL`. It is read, never executed.
 
-## Comment ça marche
+## How it works
 
-- Chaque profil a un clone de `Claude.app` (APFS, presque sans espace disque), ouvert avec son propre `--user-data-dir` et son propre `CLAUDE_CONFIG_DIR`. `Claude.app` n'est jamais modifié.
-- L'icône est une icône Finder, hors de la signature d'Anthropic.
-- Une copie peut se rouvrir sans ses options après une mise à jour, donc sur le profil par défaut. `claude-profile` la ferme et la rouvre correctement, s'il est lancé.
-- Données : `~/Library/Application Support/claude-profile/`. La clé d'une passerelle n'est copiée que dans la configuration de Claude Desktop du profil.
+- Each profile has a clone of `Claude.app` (APFS, almost no disk space), opened with its own `--user-data-dir` and its own `CLAUDE_CONFIG_DIR`. `Claude.app` itself is never modified.
+- The icon is a Finder icon, outside Anthropic's signature.
+- After an update, a copy may reopen without its options, and so on the default profile. If `claude-profile` is running, it closes the copy and reopens it correctly.
+- Data lives in `~/Library/Application Support/claude-profile/`. A gateway key is only copied into that profile's Claude Desktop configuration.
 
-## Limites
+## Limitations
 
-- Le lien de connexion `claude://` arrive dans n'importe quel Claude ouvert : quitte les autres pour connecter un nouveau compte.
-- Si une organisation impose une configuration gérée, Claude ignore celle du profil.
-- Ajouter une langue : copier `ui/i18n/en.json` et traduire.
+- The `claude://` sign-in link goes to any open Claude: quit the others before signing in to a new account.
+- If an organization enforces a managed configuration, Claude ignores the profile's own.
+- To add a language, copy `ui/i18n/en.json` and translate it.
 
-## Développer
+## Develop
 
 ```bash
 cargo test --manifest-path src-tauri/Cargo.toml
 pnpm tauri dev
 ```
 
-## Licence
+The design documents in `docs/` are in French.
 
-MIT, voir `LICENSE`. Polices : Space Grotesk et JetBrains Mono, licence OFL (`ui/fonts/`).
+## License
+
+MIT, see `LICENSE`. Fonts: Space Grotesk and JetBrains Mono, OFL license (`ui/fonts/`).
