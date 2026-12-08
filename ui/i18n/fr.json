@@ -97,5 +97,6 @@
   "error.running": "Quitte d'abord {detail}, puis réessaie.",
   "error.dir_protected": "Ce dossier est protégé ou partagé : {detail}. Garde les données pour supprimer le profil.",
   "error.trash_failed": "Mise à la corbeille impossible. Le profil est gardé : {detail}",
-  "error.login_first": "Première connexion : le lien peut s'ouvrir dans un autre Claude. Quitte d'abord : {detail}"
+  "error.login_first": "Première connexion : le lien peut s'ouvrir dans un autre Claude. Quitte d'abord : {detail}",
+  "error.update_failed": "Impossible de vérifier les nouvelles versions pour le moment : {detail}"
 }

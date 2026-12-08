@@ -1,0 +1,299 @@
+//! Runs Claude Code and curl to read usage, and GitHub for new versions.
+use crate::envfile::GatewayEnv;
+use crate::launch::{clean_env, create_private_dir};
+use crate::profile::{Paths, Profile};
+use crate::usage::{Fetched, month_reading, parse_claude, parse_gateway_page};
+use chrono::{Datelike, Local, TimeZone};
+use serde_json::Value;
+use std::ffi::OsStr;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+fn unavailable(reason: &str) -> Fetched {
+    Fetched::Unavailable(reason.into())
+}
+
+// ---- claude.ai accounts ----
+
+/// An app opened from the Finder has a short PATH: also look where Claude Code installs itself.
+fn search_dirs(home: &Path, path: &OsStr) -> Vec<PathBuf> {
+    let usual = [home.join(".local/bin"), "/opt/homebrew/bin".into(), "/usr/local/bin".into(), home.join(".claude/local")];
+    std::env::split_paths(path).chain(usual).collect()
+}
+
+pub fn find_claude(home: &Path, path: &OsStr) -> Option<PathBuf> {
+    search_dirs(home, path).into_iter().map(|d| d.join("claude")).find(|f| f.is_file())
+}
+
+/// Starts no session, loads no hook or MCP server, and sends nothing to the model.
+pub fn claude_command(exe: &Path, p: &Profile, paths: &Paths) -> Command {
+    let mut c = Command::new(exe);
+    clean_env(&mut c);
+    if !p.is_default() {
+        c.env("CLAUDE_CONFIG_DIR", &p.config_dir);
+    }
+    if let Ok(path) = std::env::join_paths(search_dirs(&paths.home, &std::env::var_os("PATH").unwrap_or_default())) {
+        c.env("PATH", path);
+    }
+    c.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]);
+    c.args(["--no-session-persistence", "--strict-mcp-config", "--setting-sources", ""]);
+    c.current_dir(paths.run());
+    c
+}
+
+const REQUESTS: &str = r#"{"type":"control_request","request_id":"i","request":{"subtype":"initialize"}}
+{"type":"control_request","request_id":"u","request":{"subtype":"get_usage"}}
+"#;
+
+fn claude_usage(exe: &Path, p: &Profile, paths: &Paths, now: i64, limit: Duration) -> Fetched {
+    let end = Instant::now() + limit;
+    let command = || claude_command(exe, p, paths).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+    let Ok(mut child) = create_private_dir(&paths.run()).and_then(|_| Ok(command()?)) else {
+        return unavailable("claude_failed");
+    };
+    let mut stdin = child.stdin.take().expect("piped");
+    let stdout = child.stdout.take().expect("piped");
+    let _ = stdin.write_all(REQUESTS.as_bytes());
+    let (send, answer) = mpsc::channel();
+    std::thread::spawn(move || {
+        let lines = BufReader::new(stdout).lines().map_while(std::io::Result::ok);
+        let found = lines.filter_map(|l| serde_json::from_str::<Value>(&l).ok()).find(|j| j["type"] == "control_response" && j["response"]["request_id"] == "u");
+        let _ = send.send(found);
+    });
+    let got = answer.recv_timeout(limit);
+    // Claude Code stops by itself once its input is closed.
+    drop(stdin);
+    let end = end.min(Instant::now() + Duration::from_secs(3));
+    while got.is_ok() && Instant::now() < end && matches!(child.try_wait(), Ok(None)) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    match got {
+        Err(_) => unavailable("timeout"),
+        Ok(None) => unavailable("claude_failed"),
+        Ok(Some(j)) if j["response"]["subtype"] == "success" => parse_claude(&j["response"]["response"], now),
+        Ok(Some(_)) => unavailable("claude_too_old"),
+    }
+}
+
+pub fn read_claude_usage(p: &Profile, paths: &Paths, now: i64) -> Fetched {
+    match find_claude(&paths.home, &std::env::var_os("PATH").unwrap_or_default()) {
+        Some(exe) => claude_usage(&exe, p, paths, now, Duration::from_secs(20)),
+        None => unavailable("claude_not_found"),
+    }
+}
+
+// ---- HTTP, with the certificates macOS trusts ----
+
+/// The address and the key come through stdin: arguments are visible to every process.
+fn curl_command() -> Command {
+    let mut c = Command::new("/usr/bin/curl");
+    c.args(["-q", "-sS", "--max-time", "15", "--proto", "=https,http", "-w", "\n%{http_code}", "-K", "-"]);
+    c
+}
+
+fn quoted(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// Status and body. None when there is no answer.
+fn curl(config: &str) -> Option<(u16, String)> {
+    let mut child = curl_command().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let sent = child.stdin.take().expect("piped").write_all(config.as_bytes());
+    let out = child.wait_with_output().ok()?;
+    sent.ok()?;
+    let text = String::from_utf8(out.stdout).ok().filter(|_| out.status.success())?;
+    let (body, status) = text.rsplit_once('\n')?;
+    Some((status.parse().ok()?, body.into()))
+}
+
+// ---- Gateways ----
+
+fn gateway_config(env: &GatewayEnv, page: u32, now: i64) -> String {
+    let today = Local.timestamp_opt(now, 0).earliest().expect("valid time").date_naive();
+    let start = today.with_day(1).expect("valid day");
+    let url = format!("{}/user/daily/activity?start_date={start}&end_date={today}&page_size=100&page={page}", env.base_url.trim_end_matches('/'));
+    format!("url = {}\nheader = {}\n", quoted(&url), quoted(&format!("Authorization: Bearer {}", env.token)))
+}
+
+/// What the key spent this month.
+pub fn gateway_usage(env: &GatewayEnv, budget: Option<f64>, now: i64) -> Fetched {
+    let mut spend = 0.;
+    for page in 1..=50 {
+        let Some((200, body)) = curl(&gateway_config(env, page, now)) else {
+            return unavailable("gateway_http");
+        };
+        let Some(got) = serde_json::from_str(&body).ok().and_then(|j| parse_gateway_page(&j, page)) else {
+            return unavailable("gateway_format");
+        };
+        spend += got.spend;
+        if !got.more {
+            return Fetched::Ok(vec![month_reading(spend, budget, now)]);
+        }
+    }
+    unavailable("gateway_format")
+}
+
+// ---- New versions ----
+
+/// Tag and page of the latest release. Ok(None): nothing published yet.
+pub fn latest_release(repo: &str) -> crate::error::Result<Option<(String, String)>> {
+    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    match curl(&format!("url = {}\n", quoted(&url))) {
+        Some((404, _)) => Ok(None),
+        Some((200, body)) => {
+            let j: Value = serde_json::from_str(&body).unwrap_or_default();
+            let text = |k: &str| j[k].as_str().map(String::from);
+            Ok(text("tag_name").zip(text("html_url")))
+        }
+        _ => crate::error::err("update_failed", "GitHub"),
+    }
+}
+
+/// Only plain x.y.z versions count.
+pub fn newer(current: &str, tag: &str) -> bool {
+    let parse = |s: &str| s.trim_start_matches('v').split('.').map(|n| n.parse().ok()).collect::<Option<Vec<u32>>>().filter(|v| v.len() == 3);
+    parse(tag).zip(parse(current)).is_some_and(|(new, old)| new > old)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::testing::*;
+    use crate::usage::Window;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    const NOW: i64 = 1_796_757_641;
+
+    fn fake(dir: &Path, body: &str) -> PathBuf {
+        let f = dir.join("claude");
+        fs::write(&f, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o755)).unwrap();
+        f
+    }
+    fn usage_of(script: &str, limit: Duration) -> Fetched {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        claude_usage(&fake(d.path(), script), &profile(&p, "pro", "Pro"), &p, NOW, limit)
+    }
+    const LIMIT: Duration = Duration::from_secs(20);
+
+    #[test]
+    fn claude_command_is_isolated() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let c = claude_command(Path::new("/x/claude"), &profile(&p, "pro", "Pro"), &p);
+        let args: Vec<_> = c.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(args, ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", ""]);
+        let dir = |c: &Command| c.get_envs().find(|(k, _)| *k == "CLAUDE_CONFIG_DIR").and_then(|(_, v)| v.map(PathBuf::from));
+        assert_eq!(dir(&c), Some(p.home.join(".claude-pro")));
+        let store = crate::profile::Store::load(&p).unwrap();
+        assert_eq!(dir(&claude_command(Path::new("/x/claude"), store.get("default").unwrap(), &p)), None);
+    }
+
+    #[test]
+    fn claude_is_found_outside_path() {
+        let d = tempfile::tempdir().unwrap();
+        let bin = d.path().join(".local/bin");
+        fs::create_dir_all(&bin).unwrap();
+        let f = fake(&bin, "");
+        assert_eq!(find_claude(d.path(), "/nowhere".as_ref()), Some(f.clone()));
+        assert_eq!(find_claude(Path::new("/nowhere"), bin.as_os_str()), Some(f));
+    }
+
+    #[test]
+    fn claude_usage_from_fake_claude() {
+        let script = format!("read a; read b; case \"$b\" in *get_usage*) ;; *) exit 1;; esac\necho '{{\"type\":\"system\"}}'\ncat <<'E'\n{}E\ncat >/dev/null", include_str!("testdata/get_usage.json"));
+        let Fetched::Ok(r) = usage_of(&script, LIMIT) else { panic!() };
+        assert_eq!(r.iter().map(|r| r.window).collect::<Vec<_>>(), [Window::FiveHour, Window::SevenDay]);
+    }
+
+    #[test]
+    fn claude_usage_fake_not_signed_in() {
+        let answer = r#"{"type":"control_response","response":{"subtype":"success","request_id":"u","response":{"subscription_type":null,"rate_limits_available":false,"rate_limits":null}}}"#;
+        assert_eq!(usage_of(&format!("echo '{answer}'; cat >/dev/null"), LIMIT), Fetched::LoginNeeded);
+    }
+
+    #[test]
+    fn claude_usage_failures() {
+        let old = r#"{"type":"control_response","response":{"subtype":"error","request_id":"u","error":"Unsupported"}}"#;
+        assert_eq!(usage_of(&format!("echo '{old}'; cat >/dev/null"), LIMIT), Fetched::Unavailable("claude_too_old".into()));
+        assert_eq!(usage_of("exit 1", LIMIT), Fetched::Unavailable("claude_failed".into()));
+    }
+
+    #[test]
+    fn claude_usage_fake_hangs() {
+        let start = Instant::now();
+        assert_eq!(usage_of("exec sleep 60", Duration::from_secs(1)), Fetched::Unavailable("timeout".into()));
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn gateway_command_keeps_token_off_argv() {
+        let env = GatewayEnv { base_url: "https://gw.test/".into(), token: "sekret\"\\x".into(), model: None };
+        let c = curl_command();
+        let args: Vec<_> = c.get_args().map(|a| a.to_str().unwrap()).collect();
+        // -q first: a ~/.curlrc could turn certificate checks off.
+        assert_eq!(args[0], "-q");
+        assert!(!args.iter().any(|a| a.contains("sekret") || a.contains("Bearer") || ["-k", "--insecure", "-L"].contains(a)), "{args:?}");
+        assert!(args.windows(2).any(|w| w == ["-K", "-"]));
+        assert_eq!(
+            gateway_config(&env, 2, NOW),
+            "url = \"https://gw.test/user/daily/activity?start_date=2026-12-01&end_date=2026-12-08&page_size=100&page=2\"\nheader = \"Authorization: Bearer sekret\\\"\\\\x\"\n"
+        );
+    }
+
+    /// Answers each connection with the next (status, body).
+    fn serve(answers: Vec<(u16, &'static str)>) -> String {
+        use std::io::Read;
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for (status, body) in answers {
+                let (mut s, _) = server.accept().unwrap();
+                let _ = s.read(&mut [0; 4096]);
+                let _ = write!(s, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        url
+    }
+
+    #[test]
+    fn gateway_spend() {
+        let spend = |answers| gateway_usage(&GatewayEnv { base_url: serve(answers), token: "t".into(), model: None }, Some(100.), NOW);
+        let Fetched::Ok(r) = spend(vec![
+            (200, r#"{"results":[{"metrics":{"spend":10}}],"metadata":{"has_more":true}}"#),
+            (200, r#"{"results":[{"metrics":{"spend":5}}],"metadata":{"has_more":false}}"#),
+        ]) else {
+            panic!()
+        };
+        assert_eq!((r[0].used_usd, r[0].used_pct), (Some(15.), Some(15.)));
+        assert_eq!(spend(vec![(401, "{}")]), Fetched::Unavailable("gateway_http".into()));
+        assert_eq!(spend(vec![(200, "<html>")]), Fetched::Unavailable("gateway_format".into()));
+        assert_eq!(spend(vec![]), Fetched::Unavailable("gateway_http".into()));
+        // A failure on page 2 must not show page 1 as the total.
+        assert_eq!(spend(vec![(200, r#"{"results":[{"metrics":{"spend":10}}],"metadata":{"has_more":true}}"#), (500, "")]), Fetched::Unavailable("gateway_http".into()));
+    }
+
+    #[test]
+    fn newer_versions() {
+        assert!(newer("0.1.1", "v0.1.2") && newer("0.1.9", "0.1.10") && newer("0.1.1", "v1.0.0"));
+        assert!(!newer("0.1.1", "0.1.1") && !newer("0.1.10", "0.1.9") && !newer("0.1.1", "nightly") && !newer("0.1.1", "v0.2.0-beta"));
+    }
+
+    /// Reads the real default account: run by hand.
+    #[test]
+    #[ignore]
+    fn real_claude_usage() {
+        let p = Paths::system();
+        let store = crate::profile::Store::load(&p).unwrap();
+        let got = read_claude_usage(store.get("default").unwrap(), &p, chrono::Local::now().timestamp());
+        println!("{got:?}");
+        assert!(!matches!(got, Fetched::Unavailable(_)));
+    }
+}

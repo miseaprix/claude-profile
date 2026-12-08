@@ -260,6 +260,7 @@ pub fn remove(paths: &Paths, id: &str, keep_data: bool) -> Result<()> {
         }
         let _ = fs::remove_file(paths.icon(id));
         let _ = fs::remove_file(paths.small_icon(id));
+        let _ = fs::remove_file(paths.usage(id));
         let _ = fs::remove_file(paths.run().join(format!("{id}.command")));
         store.profiles.retain(|x| x.id != id);
         Ok(())

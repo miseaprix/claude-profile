@@ -39,6 +39,10 @@ impl Paths {
     pub fn small_icon(&self, id: &str) -> PathBuf {
         self.root().join("icons").join(format!("{id}.small.png"))
     }
+    /// Usage readings of the last weeks.
+    pub fn usage(&self, id: &str) -> PathBuf {
+        self.root().join("usage").join(format!("{id}.jsonl"))
+    }
     pub fn run(&self) -> PathBuf {
         self.root().join("run")
     }

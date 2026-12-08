@@ -1,7 +1,13 @@
 //! Usage readings: what Claude Code and gateways report, and how a gauge shows it.
+use crate::error::{Error, Result};
+use crate::profile::{Paths, write_private};
 use chrono::{Datelike, Local, TimeZone};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+
+const DAY: i64 = 24 * 60 * 60;
 
 /// After this, a reading is shown as old.
 pub const STALE_AFTER: i64 = 15 * 60;
@@ -132,6 +138,39 @@ pub fn pace(r: &Reading, now: i64) -> Option<f64> {
     Some(elapsed - used)
 }
 
+// ---- History: one JSON line per reading, kept 35 days ----
+
+fn parse_line(line: &str) -> Option<Reading> {
+    serde_json::from_str(line).ok()
+}
+
+pub fn append(paths: &Paths, id: &str, readings: &[Reading]) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let Some(now) = readings.iter().map(|r| r.at).max() else { return Ok(()) };
+    let file = paths.usage(id);
+    crate::launch::create_private_dir(file.parent().expect("has a parent"))?;
+    let first = fs::File::open(&file).ok().and_then(|f| BufReader::new(f).lines().next()?.ok());
+    // Rewritten once a day at most: past day 36, back to 35.
+    if first.is_some_and(|l| parse_line(&l).is_none_or(|r| now - r.at > 36 * DAY)) {
+        let text = fs::read_to_string(&file)?;
+        let kept: String = text.lines().filter(|l| parse_line(l).is_some_and(|r| now - r.at <= 35 * DAY)).map(|l| format!("{l}\n")).collect();
+        write_private(&file, kept.as_bytes())?;
+    }
+    let mut lines = String::new();
+    for r in readings {
+        lines += &serde_json::to_string(r).map_err(|e| Error::new("io", e))?;
+        lines.push('\n');
+    }
+    Ok(fs::OpenOptions::new().append(true).create(true).mode(0o600).open(&file)?.write_all(lines.as_bytes())?)
+}
+
+/// The most recent reading of each period.
+pub fn last(paths: &Paths, id: &str) -> Vec<Reading> {
+    let text = fs::read_to_string(paths.usage(id)).unwrap_or_default();
+    let latest = |w| text.lines().rev().filter_map(parse_line).find(|r| r.window == w);
+    [Window::FiveHour, Window::SevenDay, Window::Month].into_iter().filter_map(latest).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,5 +275,24 @@ mod tests {
         assert!(parse_time("demain").is_none());
         let january = chrono::Local.with_ymd_and_hms(2027, 1, 1, 0, 0, 0).unwrap().timestamp();
         assert_eq!(Window::Month.minutes(january), 31 * 24 * 60);
+    }
+
+    #[test]
+    fn history_appends_and_prunes() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let p = crate::profile::testing::paths(d.path());
+        assert!(last(&p, "pro").is_empty());
+        let old = reading(Window::SevenDay, Some(1.), AT, AT - 37 * 86400);
+        append(&p, "pro", &[old]).unwrap();
+        let first = [reading(Window::FiveHour, Some(10.), AT + 60, AT - 300), reading(Window::SevenDay, Some(20.), AT + 60, AT - 300)];
+        append(&p, "pro", &first).unwrap();
+        let mut now = reading(Window::FiveHour, None, AT + 60, AT);
+        now.used_usd = Some(1.5);
+        append(&p, "pro", std::slice::from_ref(&now)).unwrap();
+        assert_eq!(last(&p, "pro"), [now, first[1].clone()]);
+        let text = std::fs::read_to_string(p.usage("pro")).unwrap();
+        assert_eq!(text.lines().count(), 3, "{text}");
+        assert_eq!(std::fs::metadata(p.usage("pro")).unwrap().permissions().mode() & 0o777, 0o600);
     }
 }

@@ -97,5 +97,6 @@
   "error.running": "Quit {detail} first, then try again.",
   "error.dir_protected": "This folder is protected or shared: {detail}. Keep the data to remove the profile.",
   "error.trash_failed": "Moving to the trash failed. The profile was kept: {detail}",
-  "error.login_first": "First sign-in: the link can open in another Claude. Quit these first: {detail}"
+  "error.login_first": "First sign-in: the link can open in another Claude. Quit these first: {detail}",
+  "error.update_failed": "New versions cannot be checked right now: {detail}"
 }
