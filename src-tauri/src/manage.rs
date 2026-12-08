@@ -80,6 +80,8 @@ pub fn create(paths: &Paths, n: NewProfile, exe: &Path) -> Result<String> {
             imported: false,
             login_done: false,
             last_dir: None,
+            usage: true,
+            budget_usd: None,
         };
         store.insert(p.clone())?;
         if let Some(dir) = [&desktop, &config].into_iter().find(|d| d.exists()) {

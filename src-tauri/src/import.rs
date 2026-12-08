@@ -31,6 +31,8 @@ pub fn scan(paths: &Paths, store: &Store) -> Vec<Candidate> {
             imported: true,
             login_done: false,
             last_dir: None,
+            usage: true,
+            budget_usd: None,
         },
         checked: id == "entreprise",
         icon: desktop.map(|d| paths.applications.join(format!("{d}.app/Contents/Resources/entreprise.icns"))).filter(|f| f.exists()),

@@ -1,8 +1,10 @@
 //! Profiles and the file that lists them.
 use crate::error::{Error, Result, err};
+use crate::usage::Window;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub const DEFAULT: &str = "default";
 
@@ -103,6 +105,16 @@ pub struct Profile {
     pub login_done: bool,
     #[serde(default)]
     pub last_dir: Option<PathBuf>,
+    /// Read and show what is left.
+    #[serde(default = "yes")]
+    pub usage: bool,
+    /// Monthly budget of a gateway. None: the one in the .env file, if any.
+    #[serde(default)]
+    pub budget_usd: Option<f64>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Profile {
@@ -111,13 +123,37 @@ impl Profile {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// The gauge shown next to the menu bar icon.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MenuBar {
+    pub id: String,
+    pub window: Window,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub lang: Option<String>,
     pub terminal: Option<String>,
     /// The import dialog was answered: do not open it again by itself.
-    #[serde(default)]
     pub import_seen: bool,
+    pub usage_minutes: u32,
+    pub menubar: Option<MenuBar>,
+    pub update_check: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { lang: None, terminal: None, import_seen: false, usage_minutes: 5, menubar: None, update_check: true }
+    }
+}
+
+impl Settings {
+    /// Time between two usage readings.
+    pub fn interval(&self) -> Duration {
+        let minutes = if [1, 5, 15].contains(&self.usage_minutes) { self.usage_minutes } else { 5 };
+        Duration::from_secs(minutes as u64 * 60)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -164,6 +200,8 @@ impl Store {
             imported: false,
             login_done: false,
             last_dir: None,
+            usage: true,
+            budget_usd: None,
         };
         Store { version: 1, profiles: vec![default], settings: Settings::default() }
     }
@@ -262,6 +300,8 @@ pub mod testing {
             imported: false,
             login_done: false,
             last_dir: None,
+            usage: true,
+            budget_usd: None,
         }
     }
 }
@@ -337,5 +377,26 @@ mod tests {
         assert_eq!(fs::metadata(p.store()).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(s.get("client-1").unwrap().name, "Client Été");
         assert_eq!(s.get("x").unwrap_err().code, "not_found");
+    }
+
+    #[test]
+    fn v010_store_loads_and_keeps_fields() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        fs::create_dir_all(p.root()).unwrap();
+        fs::write(p.store(), include_str!("testdata/profiles-0.1.0.json")).unwrap();
+        let s = Store::load(&p).unwrap();
+        let x = s.get("entreprise").unwrap();
+        assert_eq!((x.usage, x.budget_usd, x.imported, x.env_file.as_deref()), (true, None, true, Some(Path::new("/Users/x/.claude-entreprise.env"))));
+        assert_eq!((s.settings.usage_minutes, s.settings.menubar.clone(), s.settings.update_check, s.settings.import_seen), (5, None, true, true));
+        s.save(&p).unwrap();
+        assert_eq!(Store::load(&p).unwrap(), s);
+        assert_eq!(Settings::default(), Settings { import_seen: false, ..s.settings });
+    }
+
+    #[test]
+    fn usage_interval_is_one_of_the_choices() {
+        let every = |n| Settings { usage_minutes: n, ..Settings::default() }.interval().as_secs() / 60;
+        assert_eq!([0, 1, 5, 7, 15].map(every), [5, 1, 5, 5, 15]);
     }
 }
