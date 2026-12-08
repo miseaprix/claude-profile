@@ -203,19 +203,21 @@ pub fn cli(paths: &Paths, id: &str, args: &[OsString]) -> Error {
     }
 }
 
-fn terminal_script(p: &Profile, exe: &Path) -> String {
+fn terminal_script(p: &Profile, exe: &Path, claude_args: &[&str]) -> String {
     let cd = p.last_dir.as_ref().filter(|d| d.is_dir()).map(|d| format!("cd {}\n", mac::sh(&d.to_string_lossy())));
-    format!("#!/bin/bash\n{}exec {} cli {}\n", cd.unwrap_or_default(), mac::sh(&exe.to_string_lossy()), p.id)
+    let args: String = claude_args.iter().map(|a| format!(" {a}")).collect();
+    let args = if args.is_empty() { args } else { format!(" --{args}") };
+    format!("#!/bin/bash\n{}exec {} cli {}{args}\n", cd.unwrap_or_default(), mac::sh(&exe.to_string_lossy()), p.id)
 }
 
-/// Opens a terminal window that runs `claude-profile cli <id>`.
-pub fn terminal(paths: &Paths, id: &str) -> Result<()> {
+/// Opens a terminal window that runs `claude-profile cli <id>`. `claude_args` are plain words.
+pub fn terminal(paths: &Paths, id: &str, claude_args: &[&str]) -> Result<()> {
     let store = Store::load(paths)?;
     let p = store.get(id)?;
     gateway_env(p)?; // report a bad .env here rather than in a closing window
     let file = paths.run().join(format!("{id}.command"));
     create_private_dir(&paths.run())?;
-    mac::write_script(&file, &terminal_script(p, &std::env::current_exe()?))?;
+    mac::write_script(&file, &terminal_script(p, &std::env::current_exe()?, claude_args))?;
     let mut c = Command::new("/usr/bin/open");
     clean_env(&mut c);
     if let Some(t) = &store.settings.terminal {
@@ -331,10 +333,11 @@ mod tests {
         x.last_dir = Some(dir.clone());
         // echo stands in for the app.
         let file = d.path().join("s.command");
-        fs::write(&file, terminal_script(&x, Path::new("/bin/echo")).replace("exec ", "pwd; exec ")).unwrap();
+        fs::write(&file, terminal_script(&x, Path::new("/bin/echo"), &[]).replace("exec ", "pwd; exec ")).unwrap();
         let out = Command::new("bash").arg(&file).output().unwrap();
         let text = String::from_utf8(out.stdout).unwrap();
         assert!(text.contains("l'été $(touch X)\n"), "{text}");
         assert!(text.ends_with("cli entreprise\n"), "{text}");
+        assert!(terminal_script(&x, Path::new("/a"), &["auth", "login"]).ends_with("cli entreprise -- auth login\n"));
     }
 }

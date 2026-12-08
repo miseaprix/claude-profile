@@ -9,8 +9,8 @@ use std::io::{BufRead, BufReader, Write};
 
 const DAY: i64 = 24 * 60 * 60;
 
-/// After this, a reading is shown as old.
-pub const STALE_AFTER: i64 = 15 * 60;
+/// After this, a reading is shown as old: 15 minutes, plus the time to read again.
+const STALE_AFTER: i64 = 15 * 60 + 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Window {
@@ -136,6 +136,72 @@ pub fn pace(r: &Reading, now: i64) -> Option<f64> {
     let length = (r.window.minutes(r.resets_at) * 60) as f64;
     let elapsed = ((length - (r.resets_at - now) as f64) / length * 100.).clamp(0., 100.);
     Some(elapsed - used)
+}
+
+// ---- What the interface shows ----
+
+#[derive(Debug, Serialize)]
+pub struct Gauge {
+    pub window: Window,
+    pub state: GaugeState,
+    pub remaining_pct: Option<f64>,
+    pub remaining_usd: Option<f64>,
+    pub used_usd: Option<f64>,
+    pub limit_usd: Option<f64>,
+    pub resets_at: i64,
+    pub at: i64,
+    pub pace: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct View {
+    pub gauges: Vec<Gauge>,
+    /// "loading", "login", or why the last reading failed.
+    pub problem: Option<String>,
+}
+
+/// Last known numbers of a profile. A failed reading does not erase them: they grow old.
+#[derive(Debug, Clone)]
+pub struct Latest {
+    pub readings: Vec<Reading>,
+    pub problem: Option<String>,
+}
+
+impl Default for Latest {
+    fn default() -> Self {
+        Latest { readings: vec![], problem: Some("loading".into()) }
+    }
+}
+
+impl Latest {
+    pub fn update(&mut self, got: Fetched) {
+        match got {
+            Fetched::Ok(readings) => *self = Latest { readings, problem: None },
+            Fetched::LoginNeeded => *self = Latest { readings: vec![], problem: Some("login".into()) },
+            Fetched::Unavailable(reason) => self.problem = Some(reason),
+        }
+    }
+
+    pub fn view(&self, now: i64) -> View {
+        let gauge = |r: &Reading| Gauge {
+            window: r.window,
+            state: gauge_state(r, now),
+            remaining_pct: r.used_pct.map(|u| (100. - u).max(0.)),
+            remaining_usd: r.limit_usd.zip(r.used_usd).map(|(l, u)| (l - u).max(0.)),
+            used_usd: r.used_usd,
+            limit_usd: r.limit_usd,
+            resets_at: r.resets_at,
+            at: r.at,
+            pace: pace(r, now),
+        };
+        View { gauges: self.readings.iter().map(gauge).collect(), problem: self.problem.clone() }
+    }
+
+    /// For the menu bar, which cannot say that a number is old: fresh ones only.
+    pub fn percent(&self, window: Window, now: i64) -> Option<i64> {
+        let g = self.view(now).gauges.into_iter().find(|g| g.window == window && g.state == GaugeState::Fresh)?;
+        Some(g.remaining_pct?.round() as i64)
+    }
 }
 
 // ---- History: one JSON line per reading, kept 35 days ----
@@ -294,5 +360,47 @@ mod tests {
         let text = std::fs::read_to_string(p.usage("pro")).unwrap();
         assert_eq!(text.lines().count(), 3, "{text}");
         assert_eq!(std::fs::metadata(p.usage("pro")).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn latest_keeps_numbers_through_a_failure() {
+        let Fetched::Ok(readings) = parse_claude(&usage_response(), AT) else { panic!() };
+        let mut x = Latest::default();
+        assert_eq!(x.view(AT).problem.as_deref(), Some("loading"));
+        x.update(Fetched::Unavailable("timeout".into()));
+        assert_eq!((x.view(AT).problem.as_deref(), x.view(AT).gauges.len()), (Some("timeout"), 0));
+        x.update(Fetched::Ok(readings));
+        let v = x.view(AT);
+        assert_eq!((v.problem, v.gauges.iter().map(|g| g.remaining_pct.unwrap().round()).collect::<Vec<_>>()), (None, vec![86., 37.]));
+        // No network: the last numbers stay, and grow old.
+        x.update(Fetched::Unavailable("timeout".into()));
+        assert_eq!(x.view(AT + 16 * 60).gauges[0].state, GaugeState::Stale);
+        // Signed out: they may belong to another account.
+        x.update(Fetched::LoginNeeded);
+        assert_eq!((x.view(AT).problem.as_deref(), x.view(AT).gauges.len()), (Some("login"), 0));
+    }
+
+    #[test]
+    fn gauge_amounts() {
+        let of = |spend, budget| {
+            let mut x = Latest::default();
+            x.update(Fetched::Ok(vec![month_reading(spend, budget, AT)]));
+            let g = x.view(AT).gauges.remove(0);
+            (g.remaining_pct, g.remaining_usd, g.used_usd)
+        };
+        assert_eq!(of(60., Some(300.)), (Some(80.), Some(240.), Some(60.)));
+        assert_eq!(of(400., Some(300.)), (Some(0.), Some(0.), Some(400.)));
+        assert_eq!(of(60., None), (None, None, Some(60.)));
+    }
+
+    #[test]
+    fn menu_bar_percent() {
+        let Fetched::Ok(readings) = parse_claude(&usage_response(), AT) else { panic!() };
+        let mut x = Latest::default();
+        x.update(Fetched::Ok(readings));
+        assert_eq!(x.percent(Window::SevenDay, AT), Some(37));
+        assert_eq!(x.percent(Window::SevenDay, AT + 16 * 60), None);
+        assert_eq!(x.percent(Window::SevenDay, ts("2026-12-09T00:00:00Z")), None);
+        assert_eq!(x.percent(Window::Month, AT), None);
     }
 }

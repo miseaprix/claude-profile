@@ -2,13 +2,14 @@
 use crate::error::{Error, Result};
 use crate::import::{self, Candidate};
 use crate::manage::{self, NewProfile, Removal};
-use crate::profile::{Color, DEFAULT, Paths, Profile, Settings, Store};
-use crate::{envfile, gateway, icon, launch, mac, procs};
+use crate::profile::{Color, DEFAULT, Kind, Paths, Profile, Settings, Store};
+use crate::usage::{self, Fetched, Latest};
+use crate::{envfile, fetch, gateway, icon, launch, mac, procs};
 use base64::Engine;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -19,6 +20,7 @@ use tauri_plugin_notification::NotificationExt;
 type Strings = HashMap<String, String>;
 
 const PANEL_WIDTH: f64 = 340.;
+const REPO: &str = "miseaprix/claude-profile";
 
 // ---- Languages ----
 
@@ -58,6 +60,10 @@ struct View {
     env_warning: bool,
     /// Never signed in: the interface guides the first sign-in.
     first_run: bool,
+    /// None: turned off for this profile.
+    left: Option<usage::View>,
+    /// Budget found in the .env file, used when the profile has none.
+    env_budget: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -94,7 +100,10 @@ fn state(app: AppHandle, window: WebviewWindow, paths: P) -> Result<State> {
     let env_files = std::fs::read_dir(&paths.home).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned());
     let mut env_files: Vec<_> = env_files.filter(|f| f.starts_with(".claude") && f.ends_with(".env")).map(|f| format!("~/{f}")).collect();
     env_files.sort();
+    let (now, known) = (now(), app.state::<Usage>().0.lock().unwrap().clone());
     let profiles = store.profiles.into_iter().map(|p| View {
+        left: p.usage.then(|| known.get(&p.id).cloned().unwrap_or_default().view(now)),
+        env_budget: p.env_file.as_deref().and_then(envfile::budget),
         running: procs::running(&open, &p, &paths).is_some(),
         icon: std::fs::read(paths.small_icon(&p.id)).ok().map(|b| data_url(&b)),
         env_warning: p.env_file.as_deref().is_some_and(envfile::readable_by_others),
@@ -121,7 +130,51 @@ fn open_desktop(app: AppHandle, paths: P, id: String) -> Result<()> {
 
 #[tauri::command(async)]
 fn open_terminal(paths: P, id: String) -> Result<()> {
-    launch::terminal(&paths, &id)
+    launch::terminal(&paths, &id, &[])
+}
+
+/// Signs Claude Code in, for a claude.ai profile whose numbers cannot be read.
+#[tauri::command(async)]
+fn login_claude(app: AppHandle, paths: P, id: String) -> Result<()> {
+    launch::terminal(&paths, &id, &["auth", "login"])?;
+    poke(&app, Poke::LoginStarted);
+    Ok(())
+}
+
+#[tauri::command]
+fn refresh_usage(app: AppHandle) {
+    poke(&app, Poke::Now);
+}
+
+#[tauri::command(async)]
+fn set_usage(app: AppHandle, paths: P, id: String, usage: bool, budget_usd: Option<f64>) -> Result<()> {
+    Store::update(&paths, |s| {
+        let p = s.get_mut(&id)?;
+        p.usage = usage;
+        p.budget_usd = budget_usd.filter(|b| b.is_finite() && *b > 0.);
+        Ok(())
+    })?;
+    poke(&app, Poke::Now);
+    changed(&app)
+}
+
+/// Version and page of a newer release, if there is one.
+#[tauri::command(async)]
+fn check_update(app: AppHandle) -> Result<Option<(String, String)>> {
+    let current = app.package_info().version.to_string();
+    Ok(fetch::latest_release(REPO)?.filter(|(tag, page)| fetch::newer(&current, tag) && is_project_page(page)))
+}
+
+fn is_project_page(url: &str) -> bool {
+    url.strip_prefix(&format!("https://github.com/{REPO}")).is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '#']))
+}
+
+#[tauri::command(async)]
+fn open_page(url: String) -> Result<()> {
+    if is_project_page(&url) {
+        std::process::Command::new("/usr/bin/open").arg(url).status()?;
+    }
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -208,10 +261,13 @@ fn other_claudes(paths: P, id: String) -> Result<Vec<String>> {
 
 #[tauri::command(async)]
 fn set_settings(app: AppHandle, paths: P, settings: Settings, autostart: bool) -> Result<()> {
-    Store::update(&paths, |s| {
-        s.settings = settings;
-        Ok(())
+    let new_interval = Store::update(&paths, |s| {
+        let before = std::mem::replace(&mut s.settings, settings);
+        Ok(before.interval() != s.settings.interval())
     })?;
+    if new_interval {
+        poke(&app, Poke::Now);
+    }
     let auto = app.autolaunch();
     if auto.is_enabled().unwrap_or(false) != autostart {
         let done = if autostart { auto.enable() } else { auto.disable() };
@@ -220,12 +276,14 @@ fn set_settings(app: AppHandle, paths: P, settings: Settings, autostart: bool) -
     if let Some(tray) = app.tray_by_id("tray") {
         let _ = tray.set_menu(Some(tray_menu(&app).map_err(|e| Error::new("io", e))?));
     }
+    show_percent(&app);
     changed(&app)
 }
 
 #[derive(Serialize)]
 struct I18n {
     lang: String,
+    version: String,
     strings: Strings,
     available: Vec<(String, String)>,
 }
@@ -236,7 +294,7 @@ fn i18n(app: AppHandle) -> I18n {
     let lang = current_lang(&app, &all);
     let mut available: Vec<_> = all.iter().map(|(code, s)| (code.clone(), s.get("language_name").cloned().unwrap_or_default())).collect();
     available.sort();
-    I18n { strings: all.remove(&lang).unwrap_or_default(), lang, available }
+    I18n { version: app.package_info().version.to_string(), strings: all.remove(&lang).unwrap_or_default(), lang, available }
 }
 
 #[tauri::command]
@@ -270,13 +328,14 @@ struct PanelClosed(Mutex<Option<Instant>>);
 #[derive(Default)]
 struct PendingLogin(Mutex<Option<String>>);
 
-fn show_main(app: &AppHandle) {
-    let window = app.get_webview_window("main").map_or_else(
+fn show(app: &AppHandle, label: &str, page: &str, (width, height): (f64, f64), resizable: bool) {
+    let window = app.get_webview_window(label).map_or_else(
         || {
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()))
                 .title("claude-profile")
-                .inner_size(760., 560.)
+                .inner_size(width, height)
                 .min_inner_size(440., 360.)
+                .resizable(resizable)
                 .background_color(tauri::window::Color(7, 11, 24, 255))
                 .build()
         },
@@ -287,6 +346,16 @@ fn show_main(app: &AppHandle) {
         let _ = w.unminimize();
         let _ = w.set_focus();
     }
+}
+
+fn show_main(app: &AppHandle) {
+    show(app, "main", "index.html", (760., 560.), true);
+}
+
+#[tauri::command]
+fn show_settings(app: AppHandle) {
+    hide_panel(&app);
+    show(&app, "settings", "settings.html", (560., 600.), false);
 }
 
 fn hide_panel(app: &AppHandle) {
@@ -324,8 +393,9 @@ fn toggle_panel(app: &AppHandle, icon: Rect) {
 
 fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let open = MenuItem::with_id(app, "open", t(app, "open_window", ""), true, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "settings", t(app, "settings", ""), true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", t(app, "quit", ""), true, None::<&str>)?;
-    Menu::with_items(app, &[&open, &quit])
+    Menu::with_items(app, &[&open, &settings, &quit])
 }
 
 fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
@@ -346,6 +416,7 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, e| match e.id().as_ref() {
             "quit" => app.exit(0),
+            "settings" => show_settings(app.clone()),
             _ => show_main(app),
         })
         .on_tray_icon_event(|tray, e| {
@@ -357,9 +428,112 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     if !hidden {
         show_main(app);
     }
-    let app = app.clone();
-    std::thread::spawn(move || watch(&app));
+    let (send, pokes) = mpsc::channel();
+    app.manage(Poker(Mutex::new(send)));
+    let [a, b, c] = [(); 3].map(|_| app.clone());
+    std::thread::spawn(move || watch(&a));
+    std::thread::spawn(move || read_usage(&b, &pokes));
+    std::thread::spawn(move || announce_updates(&c));
     Ok(())
+}
+
+// ---- Usage ----
+
+#[derive(Default)]
+struct Usage(Mutex<HashMap<String, Latest>>);
+
+enum Poke {
+    Now,
+    /// Read often for a while, to notice the end of a sign-in.
+    LoginStarted,
+}
+
+struct Poker(Mutex<mpsc::Sender<Poke>>);
+
+fn poke(app: &AppHandle, p: Poke) {
+    let _ = app.state::<Poker>().0.lock().unwrap().send(p);
+}
+
+fn now() -> i64 {
+    chrono::Local::now().timestamp()
+}
+
+fn fetch_usage(paths: &Paths, p: &Profile) -> Fetched {
+    match (p.kind, launch::gateway_env(p)) {
+        (Kind::Account, _) => fetch::read_claude_usage(p, paths, now()),
+        (Kind::Gateway, Ok(Some(env))) => fetch::gateway_usage(&env, p.budget_usd.or_else(|| envfile::budget(p.env_file.as_deref()?)), now()),
+        (Kind::Gateway, _) => Fetched::Unavailable("env".into()),
+    }
+}
+
+fn read_usage(app: &AppHandle, pokes: &mpsc::Receiver<Poke>) {
+    let paths = app.state::<Paths>().inner().clone();
+    let known = app.state::<Usage>();
+    for p in Store::load(&paths).map(|s| s.profiles).unwrap_or_default() {
+        let readings = usage::last(&paths, &p.id);
+        known.0.lock().unwrap().insert(p.id, Latest { readings, ..Latest::default() });
+    }
+    let mut often_until = Instant::now();
+    loop {
+        let store = Store::load(&paths);
+        std::thread::scope(|s| {
+            for p in store.iter().flat_map(|s| &s.profiles).filter(|p| p.usage) {
+                let (paths, known) = (&paths, &known);
+                s.spawn(move || {
+                    let got = fetch_usage(paths, p);
+                    // Removed meanwhile: leave nothing behind.
+                    if !Store::load(paths).is_ok_and(|s| s.get(&p.id).is_ok()) {
+                        return;
+                    }
+                    if let Fetched::Ok(readings) = &got {
+                        let _ = usage::append(paths, &p.id, readings);
+                    }
+                    known.0.lock().unwrap().entry(p.id.clone()).or_default().update(got);
+                    let _ = changed(app);
+                });
+            }
+        });
+        if let Ok(store) = &store {
+            known.0.lock().unwrap().retain(|id, _| store.get(id).is_ok());
+        }
+        show_percent(app);
+        let signing_in = Instant::now() < often_until && known.0.lock().unwrap().values().any(|l| l.problem.as_deref() == Some("login"));
+        let wait = if signing_in { Duration::from_secs(10) } else { store.map(|s| s.settings).unwrap_or_default().interval() };
+        for p in pokes.recv_timeout(wait).into_iter().chain(pokes.try_iter()) {
+            if let Poke::LoginStarted = p {
+                often_until = Instant::now() + Duration::from_secs(180);
+            }
+        }
+    }
+}
+
+/// The chosen percentage, next to the menu bar icon.
+fn show_percent(app: &AppHandle) {
+    let choice = Store::load(app.state::<Paths>().inner()).ok().and_then(|s| {
+        let m = s.settings.menubar.clone()?;
+        s.get(&m.id).is_ok_and(|p| p.usage).then_some(m)
+    });
+    let left = choice.and_then(|m| app.state::<Usage>().0.lock().unwrap().get(&m.id)?.percent(m.window, now()));
+    if let Some(tray) = app.tray_by_id("tray") {
+        // An empty title, not None: macOS would keep the previous one.
+        let _ = tray.set_title(Some(left.map_or(String::new(), |n| t(app, "percent", &n.to_string()))));
+    }
+}
+
+/// Once a day, one notification per version.
+fn announce_updates(app: &AppHandle) {
+    let paths = app.state::<Paths>().inner().clone();
+    let mut told = None;
+    loop {
+        if Store::load(&paths).is_ok_and(|s| s.settings.update_check)
+            && let Ok(Some((tag, _))) = check_update(app.clone())
+            && told.as_ref() != Some(&tag)
+        {
+            let _ = app.notification().builder().title("claude-profile").body(t(app, "update_available", tag.trim_start_matches('v'))).show();
+            told = Some(tag);
+        }
+        std::thread::sleep(Duration::from_secs(24 * 60 * 60));
+    }
 }
 
 // ---- Watcher ----
@@ -424,10 +598,12 @@ pub fn run(hidden: bool) {
         .plugin(tauri_plugin_notification::init())
         .manage(Paths::system())
         .manage(PanelClosed::default())
+        .manage(Usage::default())
         .manage(PendingLogin::default())
         .invoke_handler(tauri::generate_handler![
             state, open_desktop, open_terminal, create, rename, change_icon, preview_icon, update_key, fix_env_permissions, removal_plan,
-            remove, import_profiles, reveal, other_claudes, set_settings, i18n, show_window, panel_height, close_panel
+            remove, import_profiles, reveal, other_claudes, set_settings, i18n, show_window, panel_height, close_panel,
+            login_claude, refresh_usage, set_usage, check_update, open_page, show_settings
         ])
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
@@ -500,5 +676,15 @@ mod tests {
         assert_eq!([0, 10, 20, 30].map(|s| g.allow("a", t + Duration::from_secs(s))), [true, true, true, false]);
         assert!(g.allow("b", t));
         assert!(g.allow("a", t + Duration::from_secs(400)));
+    }
+
+    #[test]
+    fn only_the_project_pages_open() {
+        for ok in ["", "/releases/tag/v0.1.2", "#readme"] {
+            assert!(is_project_page(&format!("https://github.com/miseaprix/claude-profile{ok}")), "{ok}");
+        }
+        for bad in ["https://evil.example", "https://github.com/miseaprix/claude-profile.evil", "file:///etc", "https://github.com/miseaprix/claude-profile-x/y"] {
+            assert!(!is_project_page(bad), "{bad}");
+        }
     }
 }
