@@ -23,6 +23,13 @@ pub const CODES: &[(&str, &str)] = &[
     ("env_bad_url", "ANTHROPIC_BASE_URL must start with http:// or https://: {detail}"),
     ("gateway_config_invalid", "Claude's gateway settings cannot be read. They were left untouched: {detail}"),
     ("icon_failed", "The icon cannot be created: {detail}"),
+    ("claude_missing", "Claude Desktop is not installed: {detail}"),
+    ("copy_failed", "Claude's copy cannot be prepared: {detail}"),
+    ("launcher_exists", "Another app already has this name: {detail}"),
+    ("terminal_only", "This profile only works in a terminal: {detail}"),
+    ("claude_not_found", "The 'claude' command was not found in PATH{detail}"),
+    ("stray_stuck", "A copy of Claude opened on the wrong profile does not close. Quit it, then try again: {detail}"),
+    ("open_failed", "Claude did not open: {detail}"),
 ];
 
 pub fn err<T>(code: &'static str, detail: impl std::fmt::Display) -> Result<T> {

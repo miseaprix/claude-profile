@@ -35,6 +35,16 @@ impl Paths {
     pub fn icon(&self, id: &str) -> PathBuf {
         self.root().join("icons").join(format!("{id}.png"))
     }
+    pub fn run(&self) -> PathBuf {
+        self.root().join("run")
+    }
+    /// Held until dropped, across processes.
+    pub fn lock(&self, name: &str) -> Result<fs::File> {
+        fs::create_dir_all(self.run())?;
+        let f = fs::File::create(self.run().join(format!("{name}.lock")))?;
+        f.lock()?;
+        Ok(f)
+    }
     pub fn store(&self) -> PathBuf {
         self.root().join("profiles.json")
     }
@@ -116,6 +126,15 @@ impl Store {
             Ok(s) if s.version == 1 && s.profiles.iter().any(Profile::is_default) => Ok(s),
             _ => err("store_corrupt", file.display()),
         }
+    }
+
+    /// Loads, changes and saves the list while no other process does.
+    pub fn update<T>(paths: &Paths, change: impl FnOnce(&mut Store) -> Result<T>) -> Result<T> {
+        let _lock = paths.lock("_store")?;
+        let mut store = Store::load(paths)?;
+        let out = change(&mut store)?;
+        store.save(paths)?;
+        Ok(out)
     }
 
     fn new(paths: &Paths) -> Store {

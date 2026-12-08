@@ -40,6 +40,10 @@ fn write_json(file: &Path, v: &Value) -> Result<()> {
     write_private(file, v.to_string().as_bytes())
 }
 
+pub fn configured(desktop_dir: &Path) -> Result<bool> {
+    Ok(applied(&dir_3p(desktop_dir).join("configLibrary"))?.1.is_some())
+}
+
 /// Writes the settings unless some are already applied. Returns whether it wrote.
 pub fn ensure(desktop_dir: &Path, env: &GatewayEnv) -> Result<bool> {
     let dir = dir_3p(desktop_dir);

@@ -1,0 +1,276 @@
+//! Opens a profile, in Claude Desktop or in a terminal.
+use crate::envfile::{GatewayEnv, read_gateway_env};
+use crate::error::{Error, Result, err};
+use crate::profile::{Kind, Paths, Profile, Store};
+use crate::{gateway, mac, procs};
+use std::ffi::OsString;
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, PartialEq)]
+pub enum Opened {
+    Launched,
+    Activated,
+}
+
+/// Variables that would send a profile to another account or gateway.
+fn should_drop(key: &str, inside_claude: bool) -> bool {
+    key.starts_with("ANTHROPIC_")
+        || key.starts_with("CLAUDE_CODE_USE_")
+        || ["CLAUDE_CONFIG_DIR", "CLAUDECODE", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_ENTRYPOINT"].contains(&key)
+        || (inside_claude && key.starts_with("CLAUDE"))
+}
+
+pub fn clean_env(c: &mut Command) {
+    let inside_claude = std::env::var_os("CLAUDECODE").is_some();
+    for (key, _) in std::env::vars_os() {
+        if should_drop(&key.to_string_lossy(), inside_claude) {
+            c.env_remove(key);
+        }
+    }
+}
+
+fn assignment(key: &str, value: &Path) -> OsString {
+    let mut s = OsString::from(key);
+    s.push("=");
+    s.push(value);
+    s
+}
+
+pub fn desktop_command(_paths: &Paths, p: &Profile, app: &Path) -> Command {
+    let mut c = Command::new("/usr/bin/open");
+    clean_env(&mut c);
+    // -n: the copies share Claude's bundle id, so a plain `open` could show one of them instead.
+    c.arg("-n");
+    match &p.desktop_dir {
+        Some(dir) if !p.is_default() => {
+            c.arg("--env").arg(assignment("CLAUDE_CONFIG_DIR", &p.config_dir));
+            c.arg(app).arg("--args").arg(assignment("--user-data-dir", dir));
+        }
+        _ => {
+            c.arg(app);
+        }
+    }
+    c
+}
+
+pub fn cli_command(p: &Profile, env: Option<&GatewayEnv>, args: &[OsString]) -> Command {
+    let mut c = Command::new("claude");
+    clean_env(&mut c);
+    if !p.is_default() {
+        c.env("CLAUDE_CONFIG_DIR", &p.config_dir);
+    }
+    if let Some(env) = env {
+        c.env("ANTHROPIC_BASE_URL", &env.base_url).env("ANTHROPIC_AUTH_TOKEN", &env.token);
+        if let Some(model) = &env.model {
+            c.arg("--model").arg(model);
+        }
+    }
+    c.args(args);
+    c
+}
+
+fn gateway_env(p: &Profile) -> Result<Option<GatewayEnv>> {
+    match (p.kind, &p.env_file) {
+        (Kind::Account, _) => Ok(None),
+        (Kind::Gateway, Some(f)) => read_gateway_env(f).map(Some),
+        (Kind::Gateway, None) => err("env_missing", &p.name),
+    }
+}
+
+fn create_private_dir(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    Ok(fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?)
+}
+
+fn wait_until(seconds: u64, done: impl Fn(&[procs::Proc]) -> bool) -> Result<bool> {
+    let end = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        if done(&procs::list()?) {
+            return Ok(true);
+        }
+        if Instant::now() > end {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Opens the profile in Claude Desktop, or brings it to the front.
+/// Claude does not prevent two instances on the same data folder, so one opening runs
+/// at a time per profile, and it lasts until the new process is visible.
+pub fn desktop(paths: &Paths, id: &str) -> Result<Opened> {
+    let store = Store::load(paths)?;
+    let p = store.get(id)?;
+    let _lock = paths.lock(id)?;
+    let Some(dir) = &p.desktop_dir else {
+        return err("terminal_only", &p.name);
+    };
+    let procs = procs::list()?;
+    if let Some(x) = procs::running(&procs, p, paths) {
+        mac::activate(x.pid);
+        return Ok(Opened::Activated);
+    }
+    let app = if p.is_default() {
+        if !paths.claude_app.exists() {
+            return err("claude_missing", paths.claude_app.display());
+        }
+        paths.claude_app.clone()
+    } else {
+        close_strays(paths, &store, &procs, id)?;
+        // Without its gateway settings, the profile would open on a claude.ai login screen.
+        if p.kind == Kind::Gateway && !gateway::configured(dir)?
+            && let Some(env) = gateway_env(p)?
+        {
+            gateway::ensure(dir, &env)?;
+        }
+        create_private_dir(&p.config_dir)?;
+        mac::ensure_copy(paths, p)?.0
+    };
+    let out = desktop_command(paths, p, &app).output()?;
+    if !out.status.success() {
+        return err("open_failed", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    if !wait_until(10, |procs| procs::running(procs, p, paths).is_some())? {
+        return err("open_failed", &p.name);
+    }
+    Ok(Opened::Launched)
+}
+
+fn close_strays(paths: &Paths, store: &Store, procs: &[procs::Proc], id: &str) -> Result<()> {
+    let mine = |procs: &[procs::Proc]| procs::strays(procs, store, paths).into_iter().filter(|(_, x)| x == id).map(|(x, _)| x.pid).collect::<Vec<_>>();
+    let pids = mine(procs);
+    if pids.is_empty() {
+        return Ok(());
+    }
+    pids.into_iter().for_each(|pid| {
+        mac::terminate(pid);
+    });
+    if wait_until(20, |procs| mine(procs).is_empty())? { Ok(()) } else { err("stray_stuck", id) }
+}
+
+/// Replaces this process with `claude`. Only returns on failure.
+pub fn cli(paths: &Paths, id: &str, args: &[OsString]) -> Error {
+    let run = || -> Result<Command> {
+        let cwd = std::env::current_dir().ok();
+        let p = Store::update(paths, |s| {
+            let p = s.get_mut(id)?;
+            p.last_dir = cwd;
+            Ok(p.clone())
+        })?;
+        let env = gateway_env(&p)?;
+        if !p.is_default() {
+            create_private_dir(&p.config_dir)?;
+        }
+        Ok(cli_command(&p, env.as_ref(), args))
+    };
+    match run() {
+        Ok(mut c) => match std::os::unix::process::CommandExt::exec(&mut c) {
+            e if e.kind() == std::io::ErrorKind::NotFound => Error::new("claude_not_found", ""),
+            e => e.into(),
+        },
+        Err(e) => e,
+    }
+}
+
+fn terminal_script(p: &Profile, exe: &Path) -> String {
+    let cd = p.last_dir.as_ref().filter(|d| d.is_dir()).map(|d| format!("cd {}\n", mac::sh(&d.to_string_lossy())));
+    format!("#!/bin/bash\n{}exec {} cli {}\n", cd.unwrap_or_default(), mac::sh(&exe.to_string_lossy()), p.id)
+}
+
+/// Opens a terminal window that runs `claude-profile cli <id>`.
+pub fn terminal(paths: &Paths, id: &str) -> Result<()> {
+    let store = Store::load(paths)?;
+    let p = store.get(id)?;
+    gateway_env(p)?; // report a bad .env here rather than in a closing window
+    let file = paths.run().join(format!("{id}.command"));
+    create_private_dir(&paths.run())?;
+    mac::write_script(&file, &terminal_script(p, &std::env::current_exe()?))?;
+    let mut c = Command::new("/usr/bin/open");
+    clean_env(&mut c);
+    if let Some(t) = &store.settings.terminal {
+        c.args(["-a", t]);
+    }
+    let out = c.arg(&file).output()?;
+    if out.status.success() { Ok(()) } else { err("open_failed", String::from_utf8_lossy(&out.stderr).trim()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::testing::*;
+
+    fn args(c: &Command) -> Vec<String> {
+        std::iter::once(c.get_program()).chain(c.get_args()).map(|a| a.to_string_lossy().into_owned()).collect()
+    }
+    fn set(c: &Command) -> Vec<(String, String)> {
+        c.get_envs().filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned()))).collect()
+    }
+
+    #[test]
+    fn inherited_variables_cannot_change_the_account() {
+        for k in ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR", "CLAUDECODE", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_ENTRYPOINT"] {
+            assert!(should_drop(k, false), "{k}");
+        }
+        for k in ["CLAUDE_CODE_MAX_OUTPUT_TOKENS", "PATH", "NODE_EXTRA_CA_CERTS"] {
+            assert!(!should_drop(k, false), "{k}");
+        }
+        // Started from a Claude Code session: its internal variables must not leak either.
+        assert!(should_drop("CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH", true));
+        assert!(!should_drop("PATH", true));
+    }
+
+    #[test]
+    fn desktop_commands() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let s = Store::load(&p).unwrap();
+        let claude = p.claude_app.display().to_string();
+        let c = desktop_command(&p, s.get("default").unwrap(), &p.claude_app);
+        // -n: the copies share Claude's bundle id, so a plain `open` could show one of them instead.
+        assert_eq!(args(&c), ["/usr/bin/open", "-n", &claude]);
+
+        let x = profile(&p, "entreprise", "Entreprise");
+        let c = desktop_command(&p, &x, Path::new("/copies/Claude Entreprise.app"));
+        let config = format!("CLAUDE_CONFIG_DIR={}", x.config_dir.display());
+        let data = format!("--user-data-dir={}", x.desktop_dir.as_ref().unwrap().display());
+        assert_eq!(args(&c), ["/usr/bin/open", "-n", "--env", &config, "/copies/Claude Entreprise.app", "--args", &data]);
+    }
+
+    #[test]
+    fn terminal_commands_keep_the_key_out_of_arguments() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let s = Store::load(&p).unwrap();
+        let c = cli_command(s.get("default").unwrap(), None, &["-p".into()]);
+        assert_eq!((args(&c), set(&c)), (vec!["claude".to_string(), "-p".into()], vec![]));
+
+        let x = profile(&p, "entreprise", "Entreprise");
+        let env = GatewayEnv { base_url: "https://gw".into(), token: "SECRET".into(), model: Some("m1".into()) };
+        let c = cli_command(&x, Some(&env), &["-p".into(), "x".into()]);
+        assert_eq!(args(&c), ["claude", "--model", "m1", "-p", "x"]);
+        let mut e = set(&c);
+        e.sort();
+        let want = [("ANTHROPIC_AUTH_TOKEN", "SECRET"), ("ANTHROPIC_BASE_URL", "https://gw"), ("CLAUDE_CONFIG_DIR", x.config_dir.to_str().unwrap())];
+        assert_eq!(e, want.map(|(k, v)| (k.to_string(), v.to_string())));
+    }
+
+    #[test]
+    fn terminal_script_is_quoted() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("l'été $(touch X)");
+        fs::create_dir(&dir).unwrap();
+        let p = paths(d.path());
+        let mut x = profile(&p, "entreprise", "Entreprise");
+        x.last_dir = Some(dir.clone());
+        // echo stands in for the app.
+        let file = d.path().join("s.command");
+        fs::write(&file, terminal_script(&x, Path::new("/bin/echo")).replace("exec ", "pwd; exec ")).unwrap();
+        let out = Command::new("bash").arg(&file).output().unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains("l'été $(touch X)\n"), "{text}");
+        assert!(text.ends_with("cli entreprise\n"), "{text}");
+    }
+}
