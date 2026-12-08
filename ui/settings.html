@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>claude-profile</title>
+<link rel="stylesheet" href="style.css">
+<body class="settings">
+<div role="tablist">
+  <button role="tab" id="t-general" aria-controls="general" data-t="tab_general"></button>
+  <button role="tab" id="t-usage" aria-controls="usage" data-t="tab_usage"></button>
+  <button role="tab" id="t-updates" aria-controls="updates" data-t="tab_updates"></button>
+  <button role="tab" id="t-about" aria-controls="about" data-t="tab_about"></button>
+</div>
+<p id="notice" role="alert" hidden></p>
+<main>
+  <section role="tabpanel" id="general" aria-labelledby="t-general">
+    <div class="group">
+      <label class="line"><span><span data-t="autostart"></span><small data-t="autostart_help"></small></span><input type="checkbox" class="switch" id="autostart"></label>
+    </div>
+    <div class="group">
+      <label class="line"><span data-t="language"></span><select id="lang"></select></label>
+      <label class="line"><span data-t="terminal_app"></span><select id="terminal"></select></label>
+      <label class="line"><span><span data-t="menubar"></span><small data-t="menubar_help"></small></span><select id="menubar"></select></label>
+    </div>
+  </section>
+  <section role="tabpanel" id="usage" aria-labelledby="t-usage">
+    <div class="group">
+      <label class="line"><span><span data-t="every"></span><small data-t="every_help"></small></span><select id="minutes"></select></label>
+      <div class="line"><span id="last"></span><button id="refresh" data-t="refresh"></button></div>
+    </div>
+    <div id="profiles"></div>
+  </section>
+  <section role="tabpanel" id="updates" aria-labelledby="t-updates">
+    <div class="group">
+      <label class="line"><span><span data-t="update_auto"></span><small data-t="update_auto_help"></small></span><input type="checkbox" class="switch" id="update-auto"></label>
+      <div class="line"><span><span class="version"></span><small id="update-result" role="status"></small></span><button id="update-open" data-t="update_open" hidden></button><button id="update-check" data-t="update_check"></button></div>
+    </div>
+  </section>
+  <section role="tabpanel" id="about" aria-labelledby="t-about">
+    <img src="logo.svg" width="96" height="96" alt="">
+    <h1>claude-profile</h1>
+    <p class="version quiet"></p>
+    <p data-t="about"></p>
+    <div><button data-page="" data-t="source_code"></button><button data-page="#readme" data-t="docs"></button></div>
+    <p class="quiet" data-t="about_legal"></p>
+  </section>
+</main>
+<script type="module" src="settings.js"></script>
+</body>
+</html>

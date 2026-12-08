@@ -1,4 +1,4 @@
-import { $, actionsOf, el, errorText, i18n, iconOf, invoke, notice, run, start, stateOf, t } from "./app.js";
+import { $, actionsOf, el, errorText, gaugesOf, iconOf, invoke, notice, run, start, stateOf, t } from "./app.js";
 
 const COLORS = ["orange", "red", "amber", "green", "cyan", "blue", "violet", "pink"];
 let state;
@@ -193,15 +193,6 @@ function removeDialog(p) {
   plan();
 }
 
-function settingsDialog() {
-  const options = (list, value) => list.map(([v, text]) => el("option", { value: v, textContent: text, selected: v === (value ?? "") }));
-  const f = $("#d-settings form").elements;
-  f.lang.replaceChildren(...options([["", t("system")], ...i18n.available], state.settings.lang));
-  f.terminal.replaceChildren(...options([["", t("system")], ...state.terminals.map((x) => [x, x])], state.settings.terminal));
-  f.autostart.checked = state.autostart;
-  ask("#d-settings", () => saveSettings({ lang: f.lang.value || null, terminal: f.terminal.value || null }, f.autostart.checked));
-}
-
 // ---- Cards ----
 
 const launch = (p) => (p.first_run ? loginDialog(p) : invoke("open_desktop", { id: p.id }));
@@ -261,6 +252,7 @@ function card(p) {
     iconOf(p),
     el("div", { className: "who" }, el("h2", { textContent: p.name, title: p.name }), el("p", { textContent: t(p.kind) }), stateOf(p)),
     more,
+    gaugesOf(p),
     warning || null,
     el("footer", {}, ...actionsOf(p, launch)),
   );
@@ -270,7 +262,7 @@ function card(p) {
 }
 
 $("#new").onclick = () => profileDialog();
-$("#settings").onclick = settingsDialog;
+$("#settings").onclick = () => invoke("show_settings");
 $("#import").onclick = importDialog;
 
 start((s) => {
