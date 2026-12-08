@@ -78,6 +78,7 @@ pub fn create(paths: &Paths, n: NewProfile, exe: &Path) -> Result<String> {
             desktop_dir: Some(desktop.clone()),
             config_dir: config.clone(),
             imported: false,
+            login_done: false,
             last_dir: None,
         };
         store.insert(p.clone())?;
@@ -158,7 +159,7 @@ pub fn copy_settings(from: &Path, to: &Path) -> Result<()> {
     if let Some(serde_json::Value::Object(mut v)) = settings {
         v.remove("apiKeyHelper");
         if let Some(env) = v.get_mut("env").and_then(|e| e.as_object_mut()) {
-            env.retain(|k, _| !k.starts_with("ANTHROPIC_"));
+            env.retain(|k, _| !launch::should_drop(k, false));
         }
         write_private(&to.join("settings.json"), serde_json::to_string_pretty(&v).unwrap_or_default().as_bytes())?;
     }
@@ -343,7 +344,7 @@ mod tests {
         std::os::unix::fs::symlink("nowhere", from.join("skills/broken")).unwrap();
         std::os::unix::fs::symlink(&from, from.join("skills/loop")).unwrap();
         std::os::unix::fs::symlink(from.join("skills"), from.join("skills/self")).unwrap();
-        put(from.join("settings.json"), &json!({"env": {"ANTHROPIC_API_KEY": "k", "FOO": "1"}, "apiKeyHelper": "x", "theme": "dark"}).to_string());
+        put(from.join("settings.json"), &json!({"env": {"ANTHROPIC_API_KEY": "k", "CLAUDE_CODE_OAUTH_TOKEN": "t", "CLAUDE_CODE_USE_BEDROCK": "1", "CLAUDE_CONFIG_DIR": "/x", "FOO": "1"}, "apiKeyHelper": "x", "theme": "dark"}).to_string());
 
         copy_settings(&from, &to).unwrap();
         for x in ["CLAUDE.md", "RTK.md", "sub/deep.md", "rules/a.md", "agents/b.md", "commands/c.md", "skills/s/SKILL.md", "skills/linked/SKILL.md"] {

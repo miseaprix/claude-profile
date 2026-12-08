@@ -1,7 +1,7 @@
 //! Opens a profile, in Claude Desktop or in a terminal.
 use crate::envfile::{GatewayEnv, read_gateway_env};
 use crate::error::{Error, Result, err};
-use crate::profile::{Kind, Paths, Profile, Store};
+use crate::profile::{DEFAULT, Kind, Paths, Profile, Store};
 use crate::{gateway, mac, procs};
 use std::ffi::OsString;
 use std::fs;
@@ -16,7 +16,7 @@ pub enum Opened {
 }
 
 /// Variables that would send a profile to another account or gateway.
-fn should_drop(key: &str, inside_claude: bool) -> bool {
+pub fn should_drop(key: &str, inside_claude: bool) -> bool {
     key.starts_with("ANTHROPIC_")
         || key.starts_with("CLAUDE_CODE_USE_")
         || ["CLAUDE_CONFIG_DIR", "CLAUDECODE", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_ENTRYPOINT"].contains(&key)
@@ -138,15 +138,37 @@ pub fn desktop(paths: &Paths, id: &str) -> Result<Opened> {
         create_private_dir(&p.config_dir)?;
         mac::ensure_copy(paths, p)?.0
     };
+    check_login(&procs, &store, p, paths)?;
     run_open(desktop_command(p, &app, true))?;
     if !wait_until(10, |procs| procs::running(procs, p, paths).is_some())? {
         return err("open_failed", &p.name);
     }
+    if needs_login(p) {
+        Store::update(paths, |s| {
+            s.get_mut(id)?.login_done = true;
+            Ok(())
+        })?;
+    }
     Ok(Opened::Launched)
 }
 
+/// Every stray sits on the default data folder, so opening the default profile closes them all.
+fn strays_for(procs: &[procs::Proc], store: &Store, paths: &Paths, id: &str) -> Vec<i32> {
+    procs::strays(procs, store, paths).into_iter().filter(|(_, x)| id == DEFAULT || x == id).map(|(x, _)| x.pid).collect()
+}
+
+pub fn needs_login(p: &Profile) -> bool {
+    p.kind == Kind::Account && !p.is_default() && !p.login_done
+}
+
+/// A sign-in link opens in any running Claude, so the first sign-in needs to be alone.
+fn check_login(procs: &[procs::Proc], store: &Store, p: &Profile, paths: &Paths) -> Result<()> {
+    let others = procs::others(procs, store, &p.id, paths);
+    if needs_login(p) && !others.is_empty() { err("login_first", others.join(", ")) } else { Ok(()) }
+}
+
 fn close_strays(paths: &Paths, store: &Store, id: &str) -> Result<()> {
-    let mine = |procs: &[procs::Proc]| procs::strays(procs, store, paths).into_iter().filter(|(_, x)| x == id).map(|(x, _)| x.pid).collect::<Vec<_>>();
+    let mine = |procs: &[procs::Proc]| strays_for(procs, store, paths, id);
     let pids = mine(&procs::list()?);
     if pids.is_empty() {
         return Ok(());
@@ -226,6 +248,38 @@ mod tests {
         // Started from a Claude Code session: its internal variables must not leak either.
         assert!(should_drop("CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH", true));
         assert!(!should_drop("PATH", true));
+    }
+
+    #[test]
+    fn default_profile_closes_every_stray() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let mut s = Store::load(&p).unwrap();
+        for id in ["a", "b"] {
+            s.insert(profile(&p, id, id)).unwrap();
+        }
+        let stray = |pid, id| procs::Proc { pid, app: p.apps(id).join("Claude X.app"), data_dir: None };
+        let open = [stray(1, "a"), stray(2, "b")];
+        assert_eq!(strays_for(&open, &s, &p, "a"), [1]);
+        assert_eq!(strays_for(&open, &s, &p, "default"), [1, 2]);
+    }
+
+    #[test]
+    fn first_sign_in_waits_for_other_claudes() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let mut s = Store::load(&p).unwrap();
+        s.insert(profile(&p, "client", "Client")).unwrap();
+        let open = [procs::Proc { pid: 1, app: p.claude_app.clone(), data_dir: None }];
+        let check = |s: &Store, open: &[procs::Proc], id| check_login(open, s, s.get(id).unwrap(), &p).map_err(|e| (e.code, e.detail));
+        assert_eq!(check(&s, &open, "client"), Err(("login_first", "Claude".into())));
+        assert_eq!(check(&s, &[], "client"), Ok(()));
+        assert_eq!(check(&s, &open, "default"), Ok(()));
+        s.get_mut("client").unwrap().login_done = true;
+        assert_eq!(check(&s, &open, "client"), Ok(()));
+        let x = s.get_mut("client").unwrap();
+        (x.login_done, x.kind) = (false, Kind::Gateway);
+        assert_eq!(check(&s, &open, "client"), Ok(()));
     }
 
     #[test]

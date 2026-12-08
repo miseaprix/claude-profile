@@ -29,6 +29,7 @@ pub fn scan(paths: &Paths, store: &Store) -> Vec<Candidate> {
             desktop_dir: desktop.map(|d| paths.app_support.join(d)),
             config_dir: paths.home.join(format!(".claude-{id}")),
             imported: true,
+            login_done: false,
             last_dir: None,
         },
         checked: id == "entreprise",

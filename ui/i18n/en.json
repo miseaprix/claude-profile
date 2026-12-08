@@ -71,7 +71,6 @@
   "system": "System",
   "terminal_app": "Terminal app",
   "language_name": "English",
-  "other_copy": "Other copy: {name}",
   "stray_fixed": "{name} had reopened on the wrong profile. It is fixed.",
   "stray_failed": "{name} is open on the wrong profile. Quit it, then launch it from claude-profile.",
   "error.io": "File operation failed: {detail}",
@@ -97,5 +96,6 @@
   "error.default_protected": "The default profile cannot be removed.{detail}",
   "error.running": "Quit {detail} first, then try again.",
   "error.dir_protected": "This folder is protected or shared: {detail}. Keep the data to remove the profile.",
-  "error.trash_failed": "Moving to the trash failed. The profile was kept: {detail}"
+  "error.trash_failed": "Moving to the trash failed. The profile was kept: {detail}",
+  "error.login_first": "First sign-in: the link can open in another Claude. Quit these first: {detail}"
 }

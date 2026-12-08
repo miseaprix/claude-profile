@@ -71,7 +71,6 @@
   "system": "Système",
   "terminal_app": "Application de terminal",
   "language_name": "Français",
-  "other_copy": "Autre copie : {name}",
   "stray_fixed": "{name} s'était rouvert sur le mauvais profil. C'est corrigé.",
   "stray_failed": "{name} est ouvert sur le mauvais profil. Quitte-le, puis relance-le depuis claude-profile.",
   "error.io": "Opération sur un fichier impossible : {detail}",
@@ -97,5 +96,6 @@
   "error.default_protected": "Le profil par défaut ne peut pas être supprimé.{detail}",
   "error.running": "Quitte d'abord {detail}, puis réessaie.",
   "error.dir_protected": "Ce dossier est protégé ou partagé : {detail}. Garde les données pour supprimer le profil.",
-  "error.trash_failed": "Mise à la corbeille impossible. Le profil est gardé : {detail}"
+  "error.trash_failed": "Mise à la corbeille impossible. Le profil est gardé : {detail}",
+  "error.login_first": "Première connexion : le lien peut s'ouvrir dans un autre Claude. Quitte d'abord : {detail}"
 }

@@ -94,6 +94,9 @@ pub struct Profile {
     pub config_dir: PathBuf,
     #[serde(default)]
     pub imported: bool,
+    /// The first sign-in guide was followed (claude.ai accounts).
+    #[serde(default)]
+    pub login_done: bool,
     #[serde(default)]
     pub last_dir: Option<PathBuf>,
 }
@@ -130,7 +133,7 @@ impl Store {
             Err(e) => return Err(e.into()),
         };
         match serde_json::from_str::<Store>(&text) {
-            Ok(s) if s.version == 1 && s.profiles.iter().any(Profile::is_default) => Ok(s),
+            Ok(s) if s.version == 1 && s.profiles.iter().any(Profile::is_default) && s.profiles.iter().all(|p| valid_id(&p.id)) => Ok(s),
             _ => err("store_corrupt", file.display()),
         }
     }
@@ -155,6 +158,7 @@ impl Store {
             desktop_dir: Some(paths.app_support.join("Claude")),
             config_dir: paths.home.join(".claude"),
             imported: false,
+            login_done: false,
             last_dir: None,
         };
         Store { version: 1, profiles: vec![default], settings: Settings::default() }
@@ -175,10 +179,7 @@ impl Store {
     }
 
     pub fn insert(&mut self, p: Profile) -> Result<()> {
-        let id_ok = p.id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            && !p.id.is_empty()
-            && !p.id.starts_with('-');
-        if !id_ok || p.id == DEFAULT {
+        if !valid_id(&p.id) || p.id == DEFAULT {
             return err("bad_id", p.id);
         }
         if self.get(&p.id).is_ok() {
@@ -204,6 +205,12 @@ impl Store {
         }
         Ok(())
     }
+}
+
+/// Ids become folder names.
+fn valid_id(id: &str) -> bool {
+    let ok = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+    !id.is_empty() && !id.starts_with('-') && id.bytes().all(ok)
 }
 
 /// Writes a 600 file through a temporary one, so that a crash never leaves half a file.
@@ -249,6 +256,7 @@ pub mod testing {
             desktop_dir: Some(paths.app_support.join(format!("Claude-Profile-{id}"))),
             config_dir: paths.home.join(format!(".claude-{id}")),
             imported: false,
+            login_done: false,
             last_dir: None,
         }
     }
@@ -276,7 +284,11 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = paths(d.path());
         fs::create_dir_all(p.root()).unwrap();
-        for text in ["{oops", "", r#"{"version":2,"profiles":[]}"#, r#"{"version":1,"profiles":[]}"#] {
+        // A hand-edited ".." would make the app's own folder look like a profile's copy.
+        let mut s = Store::load(&p).unwrap();
+        s.profiles.push(profile(&p, "..", "X"));
+        let bad_id = serde_json::to_string(&s).unwrap();
+        for text in ["{oops", "", r#"{"version":2,"profiles":[]}"#, r#"{"version":1,"profiles":[]}"#, &bad_id] {
             fs::write(p.store(), text).unwrap();
             assert_eq!(Store::load(&p).unwrap_err().code, "store_corrupt", "{text}");
             assert_eq!(fs::read_to_string(p.store()).unwrap(), text);

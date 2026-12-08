@@ -27,8 +27,9 @@ fn parse_line(line: &str) -> Option<Proc> {
     Some(Proc { pid: pid.parse().ok()?, app: format!("{app}.app").into(), data_dir })
 }
 
+/// Apps opened from the Finder have no locale, and `ps` then garbles accented paths.
 pub fn list() -> Result<Vec<Proc>> {
-    let out = std::process::Command::new("/bin/ps").args(["-axww", "-o", "pid=,command="]).output()?;
+    let out = std::process::Command::new("/bin/ps").env("LC_ALL", "en_US.UTF-8").args(["-axww", "-o", "pid=,command="]).output()?;
     if !out.status.success() {
         return Err(Error::new("io", "ps"));
     }
@@ -49,10 +50,49 @@ pub fn strays<'a>(procs: &'a [Proc], store: &Store, paths: &Paths) -> Vec<(&'a P
     procs.iter().filter(|x| x.data_dir.is_none()).filter_map(|x| Some((x, owner(x)?.id.clone()))).collect()
 }
 
+/// Other running Claudes, by name: a sign-in link could open in any of them.
+pub fn others(procs: &[Proc], store: &Store, id: &str, paths: &Paths) -> Vec<String> {
+    let owner = |x: &Proc| store.profiles.iter().find(|p| running(std::slice::from_ref(x), p, paths).is_some());
+    let name = |x: &Proc| match owner(x) {
+        Some(p) if p.id == id => None,
+        Some(p) => Some(p.name.clone()),
+        None => Some(x.app.file_name()?.to_string_lossy().into_owned()),
+    };
+    procs.iter().filter_map(name).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::profile::testing::*;
+
+    #[test]
+    fn accented_paths_are_read_without_a_locale() {
+        use std::os::unix::process::CommandExt;
+        let app = format!("/tmp/{}/Claude Été.app", uuid::Uuid::new_v4());
+        let mut child = std::process::Command::new("/bin/sleep").arg0(format!("{app}/Contents/MacOS/Claude")).arg("5").spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let found = list().unwrap().iter().any(|x| x.app == std::path::Path::new(&app));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(found);
+    }
+
+    #[test]
+    fn other_claudes_are_named() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let mut s = Store::load(&p).unwrap();
+        let x = profile(&p, "client", "Client");
+        s.insert(x.clone()).unwrap();
+        let procs = [
+            Proc { pid: 1, app: p.claude_app.clone(), data_dir: None },
+            Proc { pid: 2, app: "/a/Claude Client.app".into(), data_dir: x.desktop_dir },
+            Proc { pid: 3, app: "/a/Claude-Gateway.app".into(), data_dir: Some("/z".into()) },
+        ];
+        assert_eq!(others(&procs, &s, "client", &p), ["Claude", "Claude-Gateway.app"]);
+        assert_eq!(others(&procs[1..2], &s, "client", &p), [""; 0]);
+    }
 
     #[test]
     fn instances_are_matched_to_their_profile() {

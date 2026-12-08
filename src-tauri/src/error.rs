@@ -35,6 +35,7 @@ pub const CODES: &[(&str, &str)] = &[
     ("running", "Quit this Claude first: {detail}"),
     ("dir_protected", "This folder is protected or shared, it will not be moved to the trash: {detail}"),
     ("trash_failed", "Moving to the trash failed. The profile was kept: {detail}"),
+    ("login_first", "First sign-in: the link can open in any running Claude. Quit these first, then try again: {detail}"),
 ];
 
 pub fn err<T>(code: &'static str, detail: impl std::fmt::Display) -> Result<T> {

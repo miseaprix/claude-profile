@@ -279,5 +279,7 @@ start((s) => {
   $("#empty").hidden = s.profiles.length > 1;
   $("#import").hidden = !s.candidates.length;
   if (!s.claude_installed) notice(t("no_claude"));
+  const login = s.profiles.find((p) => p.id === s.login);
+  if (login && !$("dialog[open]")) return loginDialog(login);
   if (s.candidates.length && !s.settings.import_seen && !importOffered) importDialog();
 });

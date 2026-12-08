@@ -2,7 +2,7 @@
 use crate::error::{Error, Result};
 use crate::import::{self, Candidate};
 use crate::manage::{self, NewProfile, Removal};
-use crate::profile::{Color, DEFAULT, Kind, Paths, Profile, Settings, Store};
+use crate::profile::{Color, DEFAULT, Paths, Profile, Settings, Store};
 use crate::{envfile, gateway, icon, launch, mac, procs};
 use base64::Engine;
 use serde::Serialize;
@@ -56,7 +56,7 @@ struct View {
     running: bool,
     icon: Option<String>,
     env_warning: bool,
-    /// Never opened: the interface guides the first sign-in.
+    /// Never signed in: the interface guides the first sign-in.
     first_run: bool,
 }
 
@@ -69,6 +69,8 @@ struct State {
     autostart: bool,
     env_files: Vec<String>,
     terminals: Vec<&'static str>,
+    /// Profile whose sign-in guide was requested from the panel.
+    login: Option<String>,
 }
 
 fn data_url(png: &[u8]) -> String {
@@ -82,7 +84,7 @@ fn exe() -> Result<PathBuf> {
 type P<'a> = tauri::State<'a, Paths>;
 
 #[tauri::command(async)]
-fn state(app: AppHandle, paths: P) -> Result<State> {
+fn state(app: AppHandle, window: WebviewWindow, paths: P) -> Result<State> {
     let store = Store::load(&paths)?;
     let open = procs::list()?;
     if paths.claude_app.exists() && !paths.small_icon(DEFAULT).exists() {
@@ -96,7 +98,7 @@ fn state(app: AppHandle, paths: P) -> Result<State> {
         running: procs::running(&open, &p, &paths).is_some(),
         icon: std::fs::read(paths.small_icon(&p.id)).ok().map(|b| data_url(&b)),
         env_warning: p.env_file.as_deref().is_some_and(envfile::readable_by_others),
-        first_run: p.kind == Kind::Account && p.desktop_dir.as_ref().is_some_and(|d| !d.exists()),
+        first_run: launch::needs_login(&p),
         profile: p,
     });
     Ok(State {
@@ -107,6 +109,7 @@ fn state(app: AppHandle, paths: P) -> Result<State> {
         autostart: app.autolaunch().is_enabled().unwrap_or(false),
         env_files,
         terminals: ["iTerm"].into_iter().filter(|t| Path::new(&format!("/Applications/{t}.app")).exists()).collect(),
+        login: if window.label() == "main" { app.state::<PendingLogin>().0.lock().unwrap().take() } else { None },
     })
 }
 
@@ -198,21 +201,9 @@ fn reveal(paths: P, id: String) -> Result<()> {
     Ok(())
 }
 
-/// Other running Claudes, by name: a sign-in link could open in any of them.
 #[tauri::command(async)]
-fn other_claudes(app: AppHandle, paths: P, id: String) -> Result<Vec<String>> {
-    let store = Store::load(&paths)?;
-    let open = procs::list()?;
-    let owner = |x: &procs::Proc| store.profiles.iter().find(|p| procs::running(std::slice::from_ref(x), p, &paths).is_some());
-    let name = |x: &procs::Proc| x.app.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    Ok(open
-        .iter()
-        .filter_map(|x| match owner(x) {
-            Some(p) if p.id == id => None,
-            Some(p) => Some(p.name.clone()),
-            None => Some(t(&app, "other_copy", &name(x))),
-        })
-        .collect())
+fn other_claudes(paths: P, id: String) -> Result<Vec<String>> {
+    Ok(procs::others(&procs::list()?, &Store::load(&paths)?, &id, &paths))
 }
 
 #[tauri::command(async)]
@@ -249,9 +240,11 @@ fn i18n(app: AppHandle) -> I18n {
 }
 
 #[tauri::command]
-fn show_window(app: AppHandle) {
+fn show_window(app: AppHandle, login: Option<String>) {
+    *app.state::<PendingLogin>().0.lock().unwrap() = login;
     hide_panel(&app);
     show_main(&app);
+    let _ = changed(&app);
 }
 
 #[tauri::command]
@@ -273,6 +266,9 @@ fn changed(app: &AppHandle) -> Result<()> {
 /// When the panel last closed: the click that closes it must not reopen it.
 #[derive(Default)]
 struct PanelClosed(Mutex<Option<Instant>>);
+
+#[derive(Default)]
+struct PendingLogin(Mutex<Option<String>>);
 
 fn show_main(app: &AppHandle) {
     let window = app.get_webview_window("main").map_or_else(
@@ -428,6 +424,7 @@ pub fn run(hidden: bool) {
         .plugin(tauri_plugin_notification::init())
         .manage(Paths::system())
         .manage(PanelClosed::default())
+        .manage(PendingLogin::default())
         .invoke_handler(tauri::generate_handler![
             state, open_desktop, open_terminal, create, rename, change_icon, preview_icon, update_key, fix_env_permissions, removal_plan,
             remove, import_profiles, reveal, other_claudes, set_settings, i18n, show_window, panel_height, close_panel

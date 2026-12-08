@@ -2,7 +2,7 @@ import { $, actionsOf, el, iconOf, invoke, start, stateOf } from "./app.js";
 
 const launch = async (p) => {
   // A first sign-in needs the guide, which lives in the window.
-  if (p.first_run) return invoke("show_window");
+  if (p.first_run) return invoke("show_window", { login: p.id });
   await invoke("open_desktop", { id: p.id });
   await invoke("close_panel");
 };
