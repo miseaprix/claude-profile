@@ -32,6 +32,15 @@ claude-profile remove <id>
 
 A gateway `.env` file contains `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` and, optionally, `CLAUDE_MODEL`. It is read, never executed.
 
+## Usage
+
+Cards, the menu bar panel and, if you choose, the menu bar itself show what is left:
+
+- **claude.ai accounts**: the 5-hour and 7-day limits, asked from Claude Code (`get_usage`). No tokens are used and no session is created. Claude Code must be signed in once per profile: the card offers it.
+- **Gateways**: this month's spending, for gateways that answer `/user/daily/activity` (LiteLLM). The budget comes from the settings, or from a `<SOMETHING>_BUDGET` variable in the `.env` file.
+
+The app only contacts your gateways and, once a day, GitHub to look for a new version. Both can be turned off in the settings.
+
 ## How it works
 
 - Each profile has a clone of `Claude.app` (APFS, almost no disk space), opened with its own `--user-data-dir` and its own `CLAUDE_CONFIG_DIR`. `Claude.app` itself is never modified.

@@ -32,6 +32,15 @@ claude-profile remove <id>
 
 Un fichier `.env` de passerelle contient `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` et, au choix, `CLAUDE_MODEL`. Il est lu, jamais exécuté.
 
+## Consommation
+
+Les cartes, le panneau et, au choix, la barre des menus montrent ce qu'il reste :
+
+- **Comptes claude.ai** : les limites de 5 heures et de 7 jours, demandées à Claude Code (`get_usage`). Aucun token consommé, aucune session créée. Claude Code doit être connecté une fois par profil : la carte le propose.
+- **Passerelles** : la dépense du mois, si la passerelle répond à `/user/daily/activity` (LiteLLM). Le budget vient des réglages, ou d'une variable `<QUELQUE_CHOSE>_BUDGET` du fichier `.env`.
+
+L'app contacte seulement tes passerelles et, une fois par jour, GitHub pour chercher une nouvelle version. Les deux se désactivent dans les réglages.
+
 ## Comment ça marche
 
 - Chaque profil a un clone de `Claude.app` (APFS, presque sans espace disque), ouvert avec son propre `--user-data-dir` et son propre `CLAUDE_CONFIG_DIR`. `Claude.app` n'est jamais modifié.
