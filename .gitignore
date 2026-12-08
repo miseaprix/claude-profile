@@ -3,3 +3,4 @@ src-tauri/target/
 spike/out/
 .superpowers/
 .DS_Store
+src-tauri/gen/

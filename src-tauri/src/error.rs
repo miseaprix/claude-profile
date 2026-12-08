@@ -1,0 +1,48 @@
+//! Errors carry a code (translated by the UI) and a detail that never contains a key.
+use serde::Serialize;
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Error {
+    pub code: &'static str,
+    pub detail: String,
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Every code with its English message. The UI needs an `error.<code>` string for each.
+pub const CODES: &[(&str, &str)] = &[
+    ("io", "File operation failed: {detail}"),
+    ("store_corrupt", "The profile list cannot be read. It was left untouched: {detail}"),
+    ("not_found", "Unknown profile: {detail}"),
+    ("bad_id", "Invalid id (use a-z, 0-9 and -; 'default' is reserved): {detail}"),
+    ("id_taken", "This id is already used: {detail}"),
+    ("bad_name", "Invalid name (1 to 40 characters, no / or :): {detail}"),
+    ("name_taken", "This name is already used: {detail}"),
+    ("env_missing", "The .env file cannot be read: {detail}"),
+    ("env_incomplete", "Missing value in the .env file: {detail}"),
+    ("env_bad_url", "ANTHROPIC_BASE_URL must start with http:// or https://: {detail}"),
+];
+
+pub fn err<T>(code: &'static str, detail: impl std::fmt::Display) -> Result<T> {
+    Err(Error::new(code, detail))
+}
+
+impl Error {
+    pub fn new(code: &'static str, detail: impl std::fmt::Display) -> Self {
+        debug_assert!(CODES.iter().any(|(c, _)| *c == code), "undeclared error code {code}");
+        Error { code, detail: detail.to_string() }
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let msg = CODES.iter().find(|(c, _)| *c == self.code).map_or("{detail}", |(_, m)| m);
+        f.write_str(&msg.replace("{detail}", &self.detail))
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Error::new("io", e)
+    }
+}

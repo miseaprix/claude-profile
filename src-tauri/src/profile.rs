@@ -1,0 +1,299 @@
+//! Profiles and the file that lists them.
+use crate::error::{Error, Result, err};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const DEFAULT: &str = "default";
+
+/// Every location used by the app, so that tests never touch the real ones.
+#[derive(Debug, Clone)]
+pub struct Paths {
+    pub home: PathBuf,
+    pub app_support: PathBuf,
+    pub applications: PathBuf,
+    pub claude_app: PathBuf,
+}
+
+impl Paths {
+    pub fn system() -> Self {
+        let home = dirs::home_dir().expect("no home directory");
+        Paths {
+            app_support: dirs::config_dir().expect("no config directory"),
+            applications: home.join("Applications"),
+            claude_app: "/Applications/Claude.app".into(),
+            home,
+        }
+    }
+    pub fn root(&self) -> PathBuf {
+        self.app_support.join("claude-profile")
+    }
+    /// Folder that holds the profile's copy of Claude (.noindex hides it from Spotlight).
+    pub fn apps(&self, id: &str) -> PathBuf {
+        self.root().join("apps.noindex").join(id)
+    }
+    pub fn icon(&self, id: &str) -> PathBuf {
+        self.root().join("icons").join(format!("{id}.png"))
+    }
+    pub fn store(&self) -> PathBuf {
+        self.root().join("profiles.json")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Account,
+    Gateway,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Color {
+    Orange,
+    Red,
+    Amber,
+    Green,
+    Cyan,
+    Blue,
+    Violet,
+    Pink,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IconStyle {
+    Color,
+    Badge,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    pub id: String,
+    pub name: String,
+    pub kind: Kind,
+    pub env_file: Option<PathBuf>,
+    pub color: Color,
+    pub icon_style: IconStyle,
+    /// None: terminal only.
+    pub desktop_dir: Option<PathBuf>,
+    pub config_dir: PathBuf,
+    #[serde(default)]
+    pub imported: bool,
+    #[serde(default)]
+    pub last_dir: Option<PathBuf>,
+}
+
+impl Profile {
+    pub fn is_default(&self) -> bool {
+        self.id == DEFAULT
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Settings {
+    pub lang: Option<String>,
+    pub terminal: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Store {
+    version: u32,
+    pub profiles: Vec<Profile>,
+    #[serde(default)]
+    pub settings: Settings,
+}
+
+impl Store {
+    pub fn load(paths: &Paths) -> Result<Store> {
+        let file = paths.store();
+        let text = match fs::read_to_string(&file) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Store::new(paths)),
+            Err(e) => return Err(e.into()),
+        };
+        match serde_json::from_str::<Store>(&text) {
+            Ok(s) if s.version == 1 && s.profiles.iter().any(Profile::is_default) => Ok(s),
+            _ => err("store_corrupt", file.display()),
+        }
+    }
+
+    fn new(paths: &Paths) -> Store {
+        let default = Profile {
+            id: DEFAULT.into(),
+            name: "Claude".into(),
+            kind: Kind::Account,
+            env_file: None,
+            color: Color::Orange,
+            icon_style: IconStyle::Color,
+            desktop_dir: Some(paths.app_support.join("Claude")),
+            config_dir: paths.home.join(".claude"),
+            imported: false,
+            last_dir: None,
+        };
+        Store { version: 1, profiles: vec![default], settings: Settings::default() }
+    }
+
+    pub fn save(&self, paths: &Paths) -> Result<()> {
+        fs::create_dir_all(paths.root())?;
+        let text = serde_json::to_vec_pretty(self).map_err(|e| Error::new("io", e))?;
+        write_private(&paths.store(), &text)
+    }
+
+    pub fn get(&self, id: &str) -> Result<&Profile> {
+        self.profiles.iter().find(|p| p.id == id).ok_or_else(|| Error::new("not_found", id))
+    }
+
+    pub fn get_mut(&mut self, id: &str) -> Result<&mut Profile> {
+        self.profiles.iter_mut().find(|p| p.id == id).ok_or_else(|| Error::new("not_found", id))
+    }
+
+    pub fn insert(&mut self, p: Profile) -> Result<()> {
+        let id_ok = p.id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !p.id.is_empty()
+            && !p.id.starts_with('-');
+        if !id_ok || p.id == DEFAULT {
+            return err("bad_id", p.id);
+        }
+        if self.get(&p.id).is_ok() {
+            return err("id_taken", p.id);
+        }
+        self.check_name(&p.name, &p.id)?;
+        self.profiles.push(p);
+        Ok(())
+    }
+
+    /// Names become file names, so they must be unique and safe.
+    pub fn check_name(&self, name: &str, own_id: &str) -> Result<()> {
+        let bad = name.trim() != name
+            || name.is_empty()
+            || name.starts_with('.')
+            || name.chars().count() > 40
+            || name.chars().any(|c| c == '/' || c == ':' || c.is_control());
+        if bad {
+            return err("bad_name", name.escape_debug());
+        }
+        if self.profiles.iter().any(|p| p.id != own_id && p.name.to_lowercase() == name.to_lowercase()) {
+            return err("name_taken", name);
+        }
+        Ok(())
+    }
+}
+
+/// Writes a 600 file through a temporary one, so that a crash never leaves half a file.
+pub fn write_private(file: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = file.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let written = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).and_then(|mut f| {
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        fs::rename(&tmp, file)
+    });
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    Ok(written?)
+}
+
+#[cfg(test)]
+pub mod testing {
+    use super::*;
+
+    pub fn paths(dir: &Path) -> Paths {
+        let p = Paths {
+            home: dir.join("home"),
+            app_support: dir.join("home/Library/Application Support"),
+            applications: dir.join("home/Applications"),
+            claude_app: dir.join("Applications/Claude.app"),
+        };
+        fs::create_dir_all(&p.app_support).unwrap();
+        fs::create_dir_all(&p.applications).unwrap();
+        p
+    }
+
+    pub fn profile(paths: &Paths, id: &str, name: &str) -> Profile {
+        Profile {
+            id: id.into(),
+            name: name.into(),
+            kind: Kind::Account,
+            env_file: None,
+            color: Color::Violet,
+            icon_style: IconStyle::Color,
+            desktop_dir: Some(paths.app_support.join(format!("Claude-Profile-{id}"))),
+            config_dir: paths.home.join(format!(".claude-{id}")),
+            imported: false,
+            last_dir: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::*;
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn load_without_file_gives_default() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let s = Store::load(&p).unwrap();
+        assert_eq!(s.profiles.len(), 1);
+        assert_eq!(s.profiles[0].id, "default");
+        assert_eq!(s.profiles[0].config_dir, p.home.join(".claude"));
+        assert_eq!(s.profiles[0].desktop_dir, Some(p.app_support.join("Claude")));
+    }
+
+    #[test]
+    fn corrupt_file_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        fs::create_dir_all(p.root()).unwrap();
+        for text in ["{oops", "", r#"{"version":2,"profiles":[]}"#, r#"{"version":1,"profiles":[]}"#] {
+            fs::write(p.store(), text).unwrap();
+            assert_eq!(Store::load(&p).unwrap_err().code, "store_corrupt", "{text}");
+            assert_eq!(fs::read_to_string(p.store()).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn insert_rejects_bad_ids_and_names() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let mut s = Store::load(&p).unwrap();
+        s.insert(profile(&p, "entreprise", "Entreprise")).unwrap();
+        let long = "x".repeat(41);
+        for (id, name, code) in [
+            ("default", "X", "bad_id"),
+            ("Entreprise", "X", "bad_id"),
+            ("a/b", "X", "bad_id"),
+            ("", "X", "bad_id"),
+            ("-a", "X", "bad_id"),
+            ("entreprise", "X", "id_taken"),
+            ("b", "", "bad_name"),
+            ("b", "  ", "bad_name"),
+            ("b", "a/b", "bad_name"),
+            ("b", "a:b", "bad_name"),
+            ("b", "a\nb", "bad_name"),
+            ("b", &long, "bad_name"),
+            ("b", "entreprise", "name_taken"),
+        ] {
+            assert_eq!(s.insert(profile(&p, id, name)).unwrap_err().code, code, "{id:?} {name:?}");
+        }
+        assert_eq!(s.profiles.len(), 2);
+    }
+
+    #[test]
+    fn roundtrip() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let mut s = Store::load(&p).unwrap();
+        s.insert(profile(&p, "client-1", "Client Été")).unwrap();
+        s.save(&p).unwrap();
+        assert_eq!(Store::load(&p).unwrap(), s);
+        assert_eq!(fs::metadata(p.store()).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(s.get("client-1").unwrap().name, "Client Été");
+        assert_eq!(s.get("x").unwrap_err().code, "not_found");
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "claude-profile",
+  "private": true,
+  "scripts": { "tauri": "tauri" },
+  "devDependencies": { "@tauri-apps/cli": "^2.13.0" }
+}
