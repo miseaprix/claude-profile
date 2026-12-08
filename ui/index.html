@@ -1,1 +1,91 @@
-<!doctype html><title>claude-profile</title>
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>claude-profile</title>
+<link rel="stylesheet" href="style.css">
+<body class="window">
+<header>
+  <h1 data-t="title"></h1>
+  <nav>
+    <button id="import" data-t="import" hidden></button>
+    <button id="settings" data-t="settings"></button>
+    <button id="new" class="primary" data-t="new"></button>
+  </nav>
+</header>
+<p id="notice" role="alert" hidden></p>
+<main id="profiles"></main>
+<p id="empty" class="quiet" data-t="empty" hidden></p>
+<div id="menu" popover role="menu"></div>
+
+<dialog id="d-profile"><form method="dialog">
+  <h2></h2>
+  <label class="f-new"><span data-t="name"></span><input name="name" maxlength="40" autocomplete="off" spellcheck="false" required></label>
+  <fieldset class="f-new"><legend data-t="type"></legend>
+    <label class="pick"><input type="radio" name="kind" value="account" checked><span data-t="account"></span></label>
+    <label class="pick"><input type="radio" name="kind" value="gateway"><span data-t="gateway"></span></label>
+  </fieldset>
+  <label class="f-env"><span data-t="env_file"></span><input name="env" list="env-files" autocomplete="off" spellcheck="false"><small data-t="env_help"></small></label>
+  <datalist id="env-files"></datalist>
+  <fieldset class="f-icon"><legend data-t="icon"></legend>
+    <div class="icon-edit">
+      <img id="preview" width="80" height="80" alt="">
+      <div>
+        <label class="pick"><input type="radio" name="style" value="color" checked><span data-t="icon_color"></span></label>
+        <label class="pick"><input type="radio" name="style" value="badge"><span data-t="icon_badge"></span></label>
+        <div id="colors" role="radiogroup"></div>
+        <div id="badge">
+          <label><span data-t="badge_text"></span><input name="badge_text" maxlength="8" autocomplete="off"></label>
+          <label><span data-t="badge_image"></span><input name="badge_image" type="file" accept="image/png,image/jpeg,image/svg+xml"></label>
+        </div>
+      </div>
+    </div>
+  </fieldset>
+  <label class="check f-new"><input type="checkbox" name="copy"><span data-t="copy_settings"></span><small data-t="copy_settings_help"></small></label>
+  <label class="check f-auto"><input type="checkbox" name="autostart" checked><span data-t="autostart"></span><small data-t="autostart_help"></small></label>
+  <p class="error" role="alert"></p>
+  <footer><button type="button" class="cancel" data-t="cancel"></button><button class="primary ok"></button></footer>
+</form></dialog>
+
+<dialog id="d-rename"><form method="dialog">
+  <h2 data-t="rename"></h2>
+  <label><span data-t="name"></span><input name="name" maxlength="40" autocomplete="off" spellcheck="false" required></label>
+  <p class="error" role="alert"></p>
+  <footer><button type="button" class="cancel" data-t="cancel"></button><button class="primary" data-t="save"></button></footer>
+</form></dialog>
+
+<dialog id="d-import"><form method="dialog">
+  <h2 data-t="import_title"></h2>
+  <p class="quiet" data-t="import_help"></p>
+  <div id="candidates"></div>
+  <label class="check f-auto"><input type="checkbox" name="autostart" checked><span data-t="autostart"></span><small data-t="autostart_help"></small></label>
+  <p class="error" role="alert"></p>
+  <footer><button type="button" class="cancel" data-t="later"></button><button class="primary" data-t="import_selected"></button></footer>
+</form></dialog>
+
+<dialog id="d-login"><form method="dialog">
+  <h2></h2>
+  <p></p>
+  <ul></ul>
+  <p class="error" role="alert"></p>
+  <footer><button type="button" class="cancel" data-t="cancel"></button><button class="primary" data-t="continue"></button></footer>
+</form></dialog>
+
+<dialog id="d-remove"><form method="dialog">
+  <h2></h2>
+  <label class="check"><input type="checkbox" name="keep"><span data-t="keep_data"></span></label>
+  <dl></dl>
+  <p class="error" role="alert"></p>
+  <footer><button type="button" class="cancel" data-t="cancel"></button><button class="danger" data-t="remove"></button></footer>
+</form></dialog>
+
+<dialog id="d-settings"><form method="dialog">
+  <h2 data-t="settings"></h2>
+  <label><span data-t="language"></span><select name="lang"></select></label>
+  <label><span data-t="terminal_app"></span><select name="terminal"></select></label>
+  <label class="check"><input type="checkbox" name="autostart"><span data-t="autostart"></span><small data-t="autostart_help"></small></label>
+  <p class="error" role="alert"></p>
+  <footer><button type="button" class="cancel" data-t="cancel"></button><button class="primary" data-t="save"></button></footer>
+</form></dialog>
+<script type="module" src="window.js"></script>
+</body>
+</html>

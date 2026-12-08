@@ -91,6 +91,10 @@ pub fn encode(img: &RgbaImage) -> Result<Vec<u8>> {
     Ok(out.into_inner())
 }
 
+pub fn small(img: &RgbaImage) -> RgbaImage {
+    imageops::resize(img, 160, 160, imageops::FilterType::Lanczos3)
+}
+
 pub fn to_icns(png: &Path, out: &Path) -> Result<()> {
     // sips cannot write a 1024-pixel icns from a 72 dpi image.
     sips("icns", &["-Z", "512"], png, out)

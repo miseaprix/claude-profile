@@ -116,6 +116,11 @@ pub fn launcher_path(paths: &Paths, name: &str) -> PathBuf {
     paths.applications.join(format!("Claude {name}.app"))
 }
 
+pub fn launcher_is_current(paths: &Paths, p: &Profile, exe: &Path) -> bool {
+    let script = launcher_path(paths, &p.name).join("Contents/MacOS/launch");
+    fs::read_to_string(script).is_ok_and(|s| s.contains(&format!("({} app {} ", sh(&exe.to_string_lossy()), p.id)))
+}
+
 /// Small app found by Spotlight as "Claude <Name>". It runs `claude-profile app <id>`.
 pub fn write_launcher(paths: &Paths, p: &Profile, exe: &Path) -> Result<()> {
     let app = launcher_path(paths, &p.name);

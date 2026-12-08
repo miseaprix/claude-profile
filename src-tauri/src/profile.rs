@@ -35,6 +35,10 @@ impl Paths {
     pub fn icon(&self, id: &str) -> PathBuf {
         self.root().join("icons").join(format!("{id}.png"))
     }
+    /// Same icon, sized for the interface.
+    pub fn small_icon(&self, id: &str) -> PathBuf {
+        self.root().join("icons").join(format!("{id}.small.png"))
+    }
     pub fn run(&self) -> PathBuf {
         self.root().join("run")
     }
@@ -104,6 +108,9 @@ impl Profile {
 pub struct Settings {
     pub lang: Option<String>,
     pub terminal: Option<String>,
+    /// The import dialog was answered: do not open it again by itself.
+    #[serde(default)]
+    pub import_seen: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

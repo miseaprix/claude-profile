@@ -2,6 +2,7 @@ pub mod cli;
 pub mod envfile;
 pub mod error;
 pub mod gateway;
+pub mod gui;
 pub mod import;
 pub mod icon;
 pub mod launch;

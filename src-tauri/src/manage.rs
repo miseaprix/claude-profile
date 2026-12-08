@@ -93,6 +93,7 @@ pub fn create(paths: &Paths, n: NewProfile, exe: &Path) -> Result<String> {
         finish().inspect_err(|_| {
             // Everything below was created a moment ago by this call.
             let _ = fs::remove_file(paths.icon(&id));
+            let _ = fs::remove_file(paths.small_icon(&id));
             let _ = mac::remove_launcher(paths, &id);
             let _ = fs::remove_dir_all(&config);
         })?;
@@ -111,6 +112,7 @@ pub fn write_icon(paths: &Paths, p: &Profile, badge: Option<&[u8]>) -> Result<()
 
 pub fn save_icon(paths: &Paths, id: &str, img: &image::RgbaImage) -> Result<()> {
     fs::create_dir_all(paths.root().join("icons"))?;
+    fs::write(paths.small_icon(id), icon::encode(&icon::small(img))?)?;
     Ok(fs::write(paths.icon(id), icon::encode(img)?)?)
 }
 
@@ -256,6 +258,7 @@ pub fn remove(paths: &Paths, id: &str, keep_data: bool) -> Result<()> {
             fs::remove_dir_all(paths.apps(id))?;
         }
         let _ = fs::remove_file(paths.icon(id));
+        let _ = fs::remove_file(paths.small_icon(id));
         let _ = fs::remove_file(paths.run().join(format!("{id}.command")));
         store.profiles.retain(|x| x.id != id);
         Ok(())

@@ -116,6 +116,8 @@ pub fn desktop(paths: &Paths, id: &str) -> Result<Opened> {
     let Some(dir) = &p.desktop_dir else {
         return err("terminal_only", &p.name);
     };
+    // Before anything else: a stray can be open next to the right instance.
+    close_strays(paths, &store, id)?;
     let procs = procs::list()?;
     if let Some(x) = procs::running(&procs, p, paths) {
         run_open(desktop_command(p, &x.app, false))?;
@@ -127,7 +129,6 @@ pub fn desktop(paths: &Paths, id: &str) -> Result<Opened> {
         }
         paths.claude_app.clone()
     } else {
-        close_strays(paths, &store, &procs, id)?;
         // Without its gateway settings, the profile would open on a claude.ai login screen.
         if p.kind == Kind::Gateway && !gateway::configured(dir)?
             && let Some(env) = gateway_env(p)?
@@ -144,9 +145,9 @@ pub fn desktop(paths: &Paths, id: &str) -> Result<Opened> {
     Ok(Opened::Launched)
 }
 
-fn close_strays(paths: &Paths, store: &Store, procs: &[procs::Proc], id: &str) -> Result<()> {
+fn close_strays(paths: &Paths, store: &Store, id: &str) -> Result<()> {
     let mine = |procs: &[procs::Proc]| procs::strays(procs, store, paths).into_iter().filter(|(_, x)| x == id).map(|(x, _)| x.pid).collect::<Vec<_>>();
-    let pids = mine(procs);
+    let pids = mine(&procs::list()?);
     if pids.is_empty() {
         return Ok(());
     }
