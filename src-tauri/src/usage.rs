@@ -1,0 +1,240 @@
+//! Usage readings: what Claude Code and gateways report, and how a gauge shows it.
+use chrono::{Datelike, Local, TimeZone};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// After this, a reading is shown as old.
+pub const STALE_AFTER: i64 = 15 * 60;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Window {
+    #[serde(rename = "5h")]
+    FiveHour,
+    #[serde(rename = "7d")]
+    SevenDay,
+    #[serde(rename = "month")]
+    Month,
+}
+
+impl Window {
+    /// Length of the period that ends at `resets_at`.
+    pub fn minutes(self, resets_at: i64) -> i64 {
+        match self {
+            Window::FiveHour => 5 * 60,
+            Window::SevenDay => 7 * 24 * 60,
+            Window::Month => (resets_at - month_start(resets_at - 1)) / 60,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Reading {
+    pub window: Window,
+    /// None: a gateway without a budget, only the amount spent is known.
+    pub used_pct: Option<f64>,
+    pub resets_at: i64,
+    pub used_usd: Option<f64>,
+    pub limit_usd: Option<f64>,
+    /// When it was read.
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
+pub enum Fetched {
+    Ok(Vec<Reading>),
+    LoginNeeded,
+    Unavailable(String),
+}
+
+pub fn parse_time(s: &str) -> Option<i64> {
+    Some(chrono::DateTime::parse_from_rfc3339(s).ok()?.timestamp())
+}
+
+/// The `get_usage` answer of Claude Code.
+pub fn parse_claude(json: &Value, now: i64) -> Fetched {
+    let signed_out = json.get("subscription_type").is_some_and(Value::is_null) && json.get("rate_limits_available") == Some(&Value::Bool(false));
+    if signed_out {
+        return Fetched::LoginNeeded;
+    }
+    let limits = &json["rate_limits"];
+    let read = |key: &str, window| {
+        let w = &limits[key];
+        let used = w["utilization_precise"].as_f64().or(w["utilization"].as_f64())?;
+        let resets_at = parse_time(w["resets_at"].as_str()?)?;
+        (resets_at > now).then_some(Reading { window, used_pct: Some(used), resets_at, used_usd: None, limit_usd: None, at: now })
+    };
+    let readings: Vec<_> = [("five_hour", Window::FiveHour), ("seven_day", Window::SevenDay)].into_iter().filter_map(|(k, w)| read(k, w)).collect();
+    if readings.is_empty() { Fetched::Unavailable("no_limits".into()) } else { Fetched::Ok(readings) }
+}
+
+pub struct GatewayPage {
+    pub spend: f64,
+    pub more: bool,
+}
+
+/// One page of `/user/daily/activity`. None when anything is not as expected.
+pub fn parse_gateway_page(json: &Value, page: u32) -> Option<GatewayPage> {
+    let rows = json["results"].as_array()?;
+    let spend = rows.iter().map(|r| r["metrics"]["spend"].as_f64()).sum::<Option<f64>>()?;
+    let meta = &json["metadata"];
+    let more = meta["has_more"].as_bool().unwrap_or(false) || meta["total_pages"].as_u64().is_some_and(|n| n > page as u64);
+    Some(GatewayPage { spend, more })
+}
+
+fn month_start(t: i64) -> i64 {
+    let d = Local.timestamp_opt(t, 0).earliest().expect("valid time");
+    Local.with_ymd_and_hms(d.year(), d.month(), 1, 0, 0, 0).earliest().expect("valid month").timestamp()
+}
+
+fn next_month(t: i64) -> i64 {
+    let d = Local.timestamp_opt(t, 0).earliest().expect("valid time");
+    let (y, m) = if d.month() == 12 { (d.year() + 1, 1) } else { (d.year(), d.month() + 1) };
+    Local.with_ymd_and_hms(y, m, 1, 0, 0, 0).earliest().expect("valid month").timestamp()
+}
+
+/// The month spent on a gateway, against its budget if there is one.
+pub fn month_reading(spend: f64, budget: Option<f64>, now: i64) -> Reading {
+    let budget = budget.filter(|b| *b > 0.);
+    Reading {
+        window: Window::Month,
+        used_pct: budget.map(|b| (spend / b * 10000.).round() / 100.),
+        resets_at: next_month(now),
+        used_usd: Some(spend),
+        limit_usd: budget,
+        at: now,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GaugeState {
+    Fresh,
+    Stale,
+    Unavailable,
+}
+
+pub fn gauge_state(r: &Reading, now: i64) -> GaugeState {
+    if now >= r.resets_at {
+        GaugeState::Unavailable
+    } else if now - r.at > STALE_AFTER {
+        GaugeState::Stale
+    } else {
+        GaugeState::Fresh
+    }
+}
+
+/// Share of the period elapsed minus share used: positive means ahead.
+pub fn pace(r: &Reading, now: i64) -> Option<f64> {
+    let used = r.used_pct?;
+    let length = (r.window.minutes(r.resets_at) * 60) as f64;
+    let elapsed = ((length - (r.resets_at - now) as f64) / length * 100.).clamp(0., 100.);
+    Some(elapsed - used)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const AT: i64 = 1_796_757_641; // 2026-12-08T19:20:41Z
+    fn ts(s: &str) -> i64 {
+        parse_time(s).unwrap()
+    }
+    fn usage_response() -> serde_json::Value {
+        let line: serde_json::Value = serde_json::from_str(include_str!("testdata/get_usage.json")).unwrap();
+        line["response"]["response"].clone()
+    }
+    fn reading(window: Window, used: Option<f64>, resets_at: i64, at: i64) -> Reading {
+        Reading { window, used_pct: used, resets_at, used_usd: None, limit_usd: None, at }
+    }
+
+    #[test]
+    fn claude_reading_from_real_response() {
+        let Fetched::Ok(r) = parse_claude(&usage_response(), AT) else { panic!() };
+        assert_eq!(r.len(), 2);
+        assert_eq!((r[0].window, r[0].used_pct, r[0].resets_at, r[0].at), (Window::FiveHour, Some(14.), ts("2026-12-08T22:40:00Z"), AT));
+        assert_eq!((r[1].window, r[1].used_pct), (Window::SevenDay, Some(62.7)));
+    }
+
+    #[test]
+    fn claude_not_signed_in() {
+        let j = json!({"subscription_type": null, "rate_limits_available": false, "rate_limits": null});
+        assert_eq!(parse_claude(&j, AT), Fetched::LoginNeeded);
+    }
+
+    #[test]
+    fn claude_without_limits_field() {
+        assert_eq!(parse_claude(&json!({}), AT), Fetched::Unavailable("no_limits".into()));
+        let j = json!({"subscription_type": "pro", "rate_limits_available": true, "rate_limits": {"seven_day_opus": null}});
+        assert_eq!(parse_claude(&j, AT), Fetched::Unavailable("no_limits".into()));
+    }
+
+    #[test]
+    fn claude_window_already_reset() {
+        let Fetched::Ok(r) = parse_claude(&usage_response(), ts("2026-12-08T22:30:00Z")) else { panic!() };
+        assert_eq!(r.iter().map(|r| r.window).collect::<Vec<_>>(), [Window::FiveHour]);
+    }
+
+    #[test]
+    fn gateway_page() {
+        let j = json!({"results": [{"metrics": {"spend": 10.5}}, {"metrics": {"spend": 4.3}}], "metadata": {"has_more": false}});
+        let p = parse_gateway_page(&j, 1).unwrap();
+        assert!((p.spend - 14.8).abs() < 1e-9 && !p.more);
+    }
+
+    #[test]
+    fn gateway_page_more() {
+        let j = json!({"results": [], "metadata": {"total_pages": 3}});
+        assert!(parse_gateway_page(&j, 1).unwrap().more);
+        assert!(!parse_gateway_page(&j, 3).unwrap().more);
+        assert!(parse_gateway_page(&json!({"results": [], "metadata": {"has_more": true}}), 1).unwrap().more);
+    }
+
+    #[test]
+    fn gateway_page_invalid() {
+        for j in [json!({}), json!({"results": [{"metrics": {}}]}), json!({"results": [{"metrics": {"spend": "3"}}]}), json!({"results": {}})] {
+            assert!(parse_gateway_page(&j, 1).is_none(), "{j}");
+        }
+    }
+
+    #[test]
+    fn month_reading_budget() {
+        let r = month_reading(14.81, Some(300.), AT);
+        assert_eq!((r.window, r.used_pct, r.used_usd, r.limit_usd, r.at), (Window::Month, Some(4.94), Some(14.81), Some(300.), AT));
+        assert!(r.resets_at > AT && r.resets_at - AT < 32 * 86400);
+    }
+
+    #[test]
+    fn month_reading_without_budget() {
+        let r = month_reading(14.81, None, AT);
+        assert_eq!((r.used_pct, r.used_usd, r.limit_usd), (None, Some(14.81), None));
+        assert_eq!(pace(&r, AT), None);
+    }
+
+    #[test]
+    fn state_fresh_stale_unavailable() {
+        let now = AT;
+        assert_eq!(gauge_state(&reading(Window::FiveHour, Some(10.), now + 3600, now - 60), now), GaugeState::Fresh);
+        assert_eq!(gauge_state(&reading(Window::FiveHour, Some(10.), now + 3600, now - 16 * 60), now), GaugeState::Stale);
+        assert_eq!(gauge_state(&reading(Window::FiveHour, Some(10.), now, now - 60), now), GaugeState::Unavailable);
+    }
+
+    #[test]
+    fn pace_ahead_and_behind() {
+        let now = AT;
+        let resets = now + 150 * 60;
+        assert_eq!(pace(&reading(Window::FiveHour, Some(30.), resets, now), now), Some(20.));
+        assert_eq!(pace(&reading(Window::FiveHour, Some(70.), resets, now), now), Some(-20.));
+    }
+
+    #[test]
+    fn dates() {
+        let z = ts("2026-12-08T22:40:00Z");
+        assert_eq!(ts("2026-12-08T22:40:00.923837+00:00"), z);
+        assert_eq!(ts("2026-12-08T23:40:00+01:00"), z);
+        assert!(parse_time("demain").is_none());
+        let january = chrono::Local.with_ymd_and_hms(2027, 1, 1, 0, 0, 0).unwrap().timestamp();
+        assert_eq!(Window::Month.minutes(january), 31 * 24 * 60);
+    }
+}
