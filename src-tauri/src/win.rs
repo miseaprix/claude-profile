@@ -176,10 +176,11 @@ pub fn relaunch_outside() -> bool {
 
 // ---- Same path, Windows rules ----
 
-/// Case and trailing separators do not matter on Windows.
+/// Case and trailing separators do not matter on Windows, nor short names (RUNNER~1)
+/// when both exist.
 pub fn same_path(a: &Path, b: &Path) -> bool {
     let norm = |p: &Path| p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
-    norm(a) == norm(b)
+    norm(a) == norm(b) || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if norm(&x) == norm(&y))
 }
 
 // ---- Windows of a process ----
@@ -564,6 +565,22 @@ mod tests {
     fn newest_package_wins() {
         let names = ["Claude_18.35363.2.0_x64__pzs8sxrjxfjjc", "Claude_18.57950.1.0_x64__pzs8sxrjxfjjc", "Claude_9.99999.9.0_x64__pzs8sxrjxfjjc"];
         assert_eq!(names.iter().max_by_key(|n| version_of(n)), Some(&names[1]));
+    }
+
+    #[test]
+    fn short_names_are_the_same_file() {
+        let d = tempfile::tempdir().unwrap();
+        let long = d.path().join("dossier tres long");
+        fs::create_dir(&long).unwrap();
+        let mut buf = [0u16; 260];
+        let n = unsafe { GetShortPathNameW(wide(&long).as_ptr(), buf.as_mut_ptr(), 260) } as usize;
+        let short = PathBuf::from(String::from_utf16_lossy(&buf[..n]));
+        assert!(same_path(&short, &long), "{} / {}", short.display(), long.display());
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetShortPathNameW(long: *const u16, short: *mut u16, len: u32) -> u32;
     }
 
     #[test]
