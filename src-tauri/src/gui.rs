@@ -635,7 +635,14 @@ fn watch(app: &AppHandle) {
     if let (Ok(store), Ok(exe)) = (Store::load(&paths), exe()) {
         // The app may have moved since the launchers were written.
         for p in store.profiles.iter().filter(|p| !p.is_default() && p.desktop_dir.is_some()) {
-            if !os::launcher_is_current(&paths, p, &exe) {
+            // An icon can be missing: drawn by a copy of the app that ran inside another app's container.
+            let missing = !paths.icon(&p.id).exists();
+            if missing {
+                let _ = manage::write_icon(&paths, p, None);
+            }
+            #[cfg(windows)]
+            let missing = missing || !os::ico_path(&paths, &p.id).exists();
+            if missing || !os::launcher_is_current(&paths, p, &exe) {
                 let _ = os::write_launcher(&paths, p, &exe);
             }
         }

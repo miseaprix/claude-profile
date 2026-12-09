@@ -398,7 +398,8 @@ pub fn tag_windows(pid: u32, who: &Identity) -> usize {
             set_window_icon(w, &who.icon);
         }
         let Some(store) = window_store(w) else { continue };
-        if store.get(ID).as_deref() == Some(who.aumid.as_str()) {
+        // Tagged already, unless its icon was missing then and is there now.
+        if store.get(ID).as_deref() == Some(who.aumid.as_str()) && (store.get(RELAUNCH_ICON).is_some() || !who.icon.is_file()) {
             continue;
         }
         // Relaunch details first: Windows reads them when the identity is set.
