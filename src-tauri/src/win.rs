@@ -317,10 +317,59 @@ pub fn identity(paths: &Paths, p: &Profile, exe: &Path) -> Identity {
     }
 }
 
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn LoadImageW(instance: *mut c_void, name: *const u16, kind: u32, cx: i32, cy: i32, flags: u32) -> *mut c_void;
+    fn GetSystemMetrics(index: i32) -> i32;
+    fn SendMessageTimeoutW(hwnd: Hwnd, msg: u32, w: usize, l: isize, flags: u32, timeout: u32, result: *mut usize) -> isize;
+}
+
+/// Large and small icons loaded from a profile's .ico, kept while this app runs:
+/// the windows that show them need them to stay valid.
+fn loaded_icons(ico: &Path) -> Option<(usize, usize)> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<HashMap<(PathBuf, std::time::SystemTime), (usize, usize)>>> = Mutex::new(None);
+    let key = (ico.to_path_buf(), fs::metadata(ico).ok()?.modified().ok()?);
+    let mut cache = CACHE.lock().ok()?;
+    let cache = cache.get_or_insert_with(HashMap::new);
+    if let Some(found) = cache.get(&key) {
+        return Some(*found);
+    }
+    const IMAGE_ICON: u32 = 1;
+    const LR_LOADFROMFILE: u32 = 0x10;
+    let name = wide(ico);
+    let load = |metric_x: i32, metric_y: i32| unsafe {
+        LoadImageW(std::ptr::null_mut(), name.as_ptr(), IMAGE_ICON, GetSystemMetrics(metric_x), GetSystemMetrics(metric_y), LR_LOADFROMFILE) as usize
+    };
+    let (big, small) = (load(11, 12), load(49, 50)); // SM_CXICON, SM_CXSMICON
+    (big != 0 && small != 0).then(|| *cache.entry(key).or_insert((big, small)))
+}
+
+/// The window's own icon is what its taskbar button shows. Claude sets its own; put the profile's back.
+fn set_window_icon(hwnd: Hwnd, ico: &Path) {
+    const WM_GETICON: u32 = 0x7F;
+    const WM_SETICON: u32 = 0x80;
+    const SMTO_ABORTIFHUNG: u32 = 2;
+    let Some((big, small)) = loaded_icons(ico) else { return };
+    let send = |msg, kind: usize, icon: usize| {
+        let mut out = 0usize;
+        unsafe { SendMessageTimeoutW(hwnd, msg, kind, icon as isize, SMTO_ABORTIFHUNG, 500, &mut out) };
+        out
+    };
+    if send(WM_GETICON, 1, 0) != big {
+        send(WM_SETICON, 1, big);
+        send(WM_SETICON, 0, small);
+    }
+}
+
 /// Gives the profile's identity to every window of the instance that lacks it. Returns how many changed.
 pub fn tag_windows(pid: u32, who: &Identity) -> usize {
     let mut changed = 0;
     for w in windows_of(pid) {
+        if who.icon.is_file() {
+            set_window_icon(w, &who.icon);
+        }
         let Some(store) = window_store(w) else { continue };
         if store.get(ID).as_deref() == Some(who.aumid.as_str()) {
             continue;

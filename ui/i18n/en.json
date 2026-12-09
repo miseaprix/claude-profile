@@ -155,5 +155,7 @@
   "menubar_win": "Percentage on the tray icon",
   "menubar_help_win": "What is left, shown when pointing at the icon near the clock.",
   "about_win": "Several Claudes side by side on the same PC.",
-  "env_help_win": "Must contain ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN. On Windows, Cowork does not work in a gateway profile, and Claude downloads its own files again for it."
+  "env_help_win": "Must contain ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN. On Windows, Cowork does not work in a gateway profile, and Claude downloads its own files again for it.",
+  "quit_profile": "Quit this profile",
+  "running_note": "{name} is still running, maybe without a window. Quit it before removing it."
 }

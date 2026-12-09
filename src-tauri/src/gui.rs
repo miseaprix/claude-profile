@@ -256,6 +256,12 @@ fn fix_env_permissions(app: AppHandle, paths: P, id: String) -> Result<()> {
 }
 
 #[tauri::command(async)]
+fn quit_profile(app: AppHandle, paths: P, id: String) -> Result<()> {
+    launch::quit(&paths, &id)?;
+    changed(&app)
+}
+
+#[tauri::command(async)]
 fn removal_plan(paths: P, id: String, keep_data: bool) -> Result<Removal> {
     manage::plan_removal(&paths, &Store::load(&paths)?, &id, keep_data)
 }
@@ -700,7 +706,7 @@ pub fn run(hidden: bool) {
         .manage(Usage::default())
         .manage(PendingLogin::default())
         .invoke_handler(tauri::generate_handler![
-            state, open_desktop, open_terminal, create, rename, change_icon, preview_icon, update_key, fix_env_permissions, removal_plan,
+            state, open_desktop, open_terminal, create, rename, change_icon, preview_icon, update_key, fix_env_permissions, removal_plan, quit_profile,
             remove, import_profiles, reveal, other_claudes, set_settings, i18n, show_window, panel_height, close_panel,
             login_claude, refresh_usage, set_usage, check_update, open_page, show_settings
         ])

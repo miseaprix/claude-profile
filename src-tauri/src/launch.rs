@@ -220,6 +220,22 @@ pub fn desktop(paths: &Paths, id: &str) -> Result<Opened> {
     Ok(Opened::Launched)
 }
 
+/// Quits a profile's Claude. On Windows, closing its window leaves it in the tray, where
+/// nothing tells it apart from the others. Never the default profile: that one is the user's.
+pub fn quit(paths: &Paths, id: &str) -> Result<()> {
+    let store = Store::load(paths)?;
+    let p = store.get(id)?;
+    if p.is_default() {
+        return Ok(());
+    }
+    let _lock = paths.lock(id)?;
+    let Some(x) = procs::running(&procs::list()?, p, paths).cloned() else {
+        return Ok(());
+    };
+    os::terminate(x.pid);
+    if wait_until(15, |procs| procs::running(procs, p, paths).is_none())? { Ok(()) } else { err("running", &p.name) }
+}
+
 /// Every stray sits on the default data folder, so opening the default profile closes them all.
 fn strays_for(procs: &[procs::Proc], store: &Store, paths: &Paths, id: &str) -> Vec<i32> {
     procs::strays(procs, store, paths).into_iter().filter(|(_, x)| id == DEFAULT || x == id).map(|(x, _)| x.pid).collect()

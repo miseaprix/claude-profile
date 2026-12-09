@@ -155,5 +155,7 @@
   "menubar_win": "Pourcentage sur l\u0027icône près de l\u0027horloge",
   "menubar_help_win": "Ce qu\u0027il reste, affiché en pointant l\u0027icône près de l\u0027horloge.",
   "about_win": "Plusieurs Claude côte à côte sur le même PC.",
-  "env_help_win": "Doit contenir ANTHROPIC_BASE_URL et ANTHROPIC_AUTH_TOKEN. Sous Windows, Cowork ne marche pas dans un profil clé, et Claude retélécharge ses propres fichiers pour ce profil."
+  "env_help_win": "Doit contenir ANTHROPIC_BASE_URL et ANTHROPIC_AUTH_TOKEN. Sous Windows, Cowork ne marche pas dans un profil clé, et Claude retélécharge ses propres fichiers pour ce profil.",
+  "quit_profile": "Quitter ce profil",
+  "running_note": "{name} tourne encore, parfois sans fenêtre. Quitte-le avant de le supprimer."
 }
