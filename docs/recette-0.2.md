@@ -37,7 +37,8 @@ Windows 11, Claude Desktop 18.35363.2.0 (paquet MSIX), Claude Code installé par
 - Installeur lancé depuis le terminal de Claude Desktop : l'app héritait du bac à sable de Claude, et sa liste de profils allait dans le dossier privé de Claude, invisible ailleurs. Corrigé : l'app se relance hors du bac à sable, la commande `cli` refuse avec un message.
 - « Réglages » ouvrait une fenêtre vide impossible à fermer (fenêtre créée depuis une commande synchrone). Corrigé.
 - Un profil fermé à la croix reste dans la zone de notification, sans fenêtre : sa suppression était bloquée. Ajouté : « Quitter ce profil ».
-- Bouton de la barre des tâches avec l'icône de Claude : l'app pose maintenant l'icône du profil sur ses fenêtres.
+- Bouton de la barre des tâches avec l'icône de Claude : l'app pose maintenant l'icône du profil sur ses fenêtres. Vérifié : bouton rouge pour le profil passerelle.
+- Icônes créées dans le bac à sable de Claude, absentes ailleurs : document blanc dans la barre des tâches. Corrigé : l'app recrée les icônes manquantes. Le cache d'icônes de Windows a dû être rafraîchi une fois (`ie4uinit -show`).
 - Premier essai de la passerelle de mission : `ERR_NAME_NOT_RESOLVED`, puis réussite au nouvel essai. Probablement le proxy ou le VPN de l'entreprise pas encore connecté, pas l'app.
 - Dans le profil passerelle, « Impossible de télécharger Claude Code » (`downloads.claude.ai` bloqué par le réseau) au même moment.
 - « Relancer pour mettre à jour » s'affiche dans un profil passerelle malgré `disableAutoUpdates`.
