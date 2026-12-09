@@ -33,7 +33,10 @@ Windows 11, Claude Desktop 18.35363.2.0 (paquet MSIX), Claude Code installé par
 
 ## Problèmes vus
 
-- Juste après l'installation, l'app ouverte par l'installeur n'affichait que le profil par défaut. Après un redémarrage de l'app, tous les profils étaient là. Cause non trouvée.
+- Installeur lancé depuis le terminal de Claude Desktop : l'app héritait du bac à sable de Claude, et sa liste de profils allait dans le dossier privé de Claude, invisible ailleurs. Corrigé : l'app se relance hors du bac à sable, la commande `cli` refuse avec un message.
+- « Réglages » ouvrait une fenêtre vide impossible à fermer (fenêtre créée depuis une commande synchrone). Corrigé.
+- Un profil fermé à la croix reste dans la zone de notification, sans fenêtre : sa suppression était bloquée. Ajouté : « Quitter ce profil ».
+- Bouton de la barre des tâches avec l'icône de Claude : l'app pose maintenant l'icône du profil sur ses fenêtres.
 - Premier essai de la passerelle de mission : `ERR_NAME_NOT_RESOLVED`, puis réussite au nouvel essai. Probablement le proxy ou le VPN de l'entreprise pas encore connecté, pas l'app.
 - Dans le profil passerelle, « Impossible de télécharger Claude Code » (`downloads.claude.ai` bloqué par le réseau) au même moment.
 - « Relancer pour mettre à jour » s'affiche dans un profil passerelle malgré `disableAutoUpdates`.
@@ -45,5 +48,6 @@ Windows 11, Claude Desktop 18.35363.2.0 (paquet MSIX), Claude Code installé par
 - L'app ne crée pas le fichier `.env` : il faut l'écrire avant, avec `ANTHROPIC_BASE_URL` et `ANTHROPIC_AUTH_TOKEN`.
 - L'exe est une app graphique : PowerShell et cmd n'attendent pas `claude-profile cli <id>`, la console est partagée. Le bouton Terminal n'a pas ce problème.
 - Installeur non signé : SmartScreen demande « Exécuter quand même ».
+- Icônes et nom « Claude » dans la zone de notification : ceux de Claude, identiques pour tous les profils.
 - Le pourcentage d'usage s'affiche dans l'info-bulle de l'icône, pas à côté de l'icône.
 - Claude Code installé ailleurs que sur le PATH, dans `~\.local\bin` ou dans le dossier npm n'est pas trouvé.
