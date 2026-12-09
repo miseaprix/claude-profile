@@ -337,7 +337,8 @@ fn i18n(app: AppHandle) -> I18n {
     I18n { version: app.package_info().version.to_string(), strings: all.remove(&lang).unwrap_or_default(), lang, available }
 }
 
-#[tauri::command]
+// Async: on Windows, a window built from a synchronous command stays blank and frozen.
+#[tauri::command(async)]
 fn show_window(app: AppHandle, login: Option<String>) {
     *app.state::<PendingLogin>().0.lock().unwrap() = login;
     hide_panel(&app);
@@ -392,7 +393,7 @@ fn show_main(app: &AppHandle) {
     show(app, "main", "index.html", (760., 560.), true);
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn show_settings(app: AppHandle) {
     hide_panel(&app);
     show(&app, "settings", "settings.html", (560., 600.), false);

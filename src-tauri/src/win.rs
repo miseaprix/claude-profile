@@ -147,6 +147,33 @@ pub fn ignore_ctrl_c() {
     unsafe { SetConsoleCtrlHandler(Some(handled), 1) };
 }
 
+// ---- Started from a packaged app ----
+
+/// Programs started from a packaged app (Claude Desktop's terminal, Claude Code in it) can share
+/// its container: what they write under AppData lands in that app's private folder, unseen by
+/// everything else. Found by writing a file and looking for it in the packages' folders.
+pub fn in_other_package(paths: &Paths) -> bool {
+    let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else { return false };
+    let name = format!(".probe-{}", uuid::Uuid::new_v4());
+    let root = paths.root();
+    if fs::create_dir_all(&root).is_err() || fs::write(root.join(&name), b"").is_err() {
+        return false;
+    }
+    let rel = root.strip_prefix(&paths.app_support).map(Path::to_path_buf).unwrap_or_default();
+    let packages = fs::read_dir(local.join("Packages")).into_iter().flatten().flatten();
+    let found = packages.map(|p| p.path().join(r"LocalCache\Roaming").join(&rel).join(&name)).find(|f| f.exists());
+    let _ = fs::remove_file(root.join(&name));
+    if let Some(f) = &found {
+        let _ = fs::remove_file(f);
+    }
+    found.is_some()
+}
+
+/// Opens the app again through Explorer, which starts it outside any container.
+pub fn relaunch_outside() -> bool {
+    std::env::current_exe().ok().is_some_and(|exe| std::process::Command::new("explorer.exe").arg(exe).spawn().is_ok())
+}
+
 // ---- Same path, Windows rules ----
 
 /// Case and trailing separators do not matter on Windows.
