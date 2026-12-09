@@ -18,11 +18,13 @@ Claude Desktop 18.35363.2 (MSIX), Windows 11 Pro 26300, x64, sans droits adminis
 | 3. Clés `SOFTWARE\Policies\Claude` | Absentes sur ce PC, priorité non testée | — |
 | 4. Barre des tâches | Un autre processus donne à chaque fenêtre un `AppUserModelID` et une icône (`SHGetPropertyStoreForWindow`) : **un bouton par profil, avec son icône**, séparé du Claude habituel (vu le 2026-12-09) | À reposer à chaque nouvelle fenêtre |
 | 4. Zone près de l’horloge | Chaque instance ajoute sa propre icône Claude, toutes identiques | Non modifiable de l’extérieur |
+| 4. Après « Continuer » | Claude se relance seul (`--restarted-by-app`) : nouvelle fenêtre, regroupée avec le Claude habituel ; options et `LOCALAPPDATA` conservés | L’app doit surveiller les nouvelles fenêtres et reposer l’icône |
 | 5. Mise à jour | Non observé. Le chemin contient la version ; le paquet est commun à toutes les instances | Chercher le chemin à chaque lancement |
 | 5. `disableAutoUpdates` | Respecté par les profils passerelle | — |
 | 5. Redémarrage après mise à jour | Non observé. Risque : un profil rouvert sans ses variables | Surveillance |
+| 5. Mise à jour en attente | Les profils d’essai affichent « Relancer pour mettre à jour » vers 18.57950.1, téléchargée par le Claude habituel, malgré `disableAutoUpdates` | Ne pas cliquer pendant l’essai : la mise à jour du paquet touche toutes les instances |
 | 6. Lien `claude://` | Non testé (accord nécessaire). Chaque instance réenregistre le même `Claude.exe -- "%1"`, sans `--user-data-dir` | Arrive probablement au Claude habituel, à confirmer |
-| 7. Cowork | Non testé. Un seul service `CoworkVMService` pour toutes les instances. Un projet dit que les données doivent être sous `%APPDATA%` et qu'une seule machine virtuelle tourne à la fois | À tester avec l'accord de l'utilisateur |
+| 7. Cowork | Avec un `LOCALAPPDATA` par profil : la conversation répond (clé du profil), mais l’espace de travail échoue, `VHDX file not found` au chemin du **vrai** `%LOCALAPPDATA%Claude-3pm_bundles`. Le service Cowork ignore le `LOCALAPPDATA` du profil. Chaque profil a téléchargé 9,3 Go dans son propre `vm_bundles` | Cowork indisponible pour les profils passerelle avec cette méthode |
 
 ## Pistes lues, sans rien exécuter
 
