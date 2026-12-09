@@ -24,7 +24,7 @@ Windows 11, Claude Desktop 18.35363.2.0 (paquet MSIX), Claude Code installé par
 
 ## Pas vérifié
 
-- Compilation et tests sur macOS après le port : à refaire sur un Mac avant de fusionner.
+- Lancement de l'app sur un vrai Mac après le port. La compilation et les tests macOS passent sur GitHub Actions (`macos-latest`).
 - Connexion d'un second compte claude.ai (lien `claude://`) : pas testée sous Windows.
 - Cowork dans un profil compte.
 - Mise à jour de Claude Desktop pendant qu'un profil est ouvert.
