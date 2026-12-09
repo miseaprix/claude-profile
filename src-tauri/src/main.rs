@@ -1,3 +1,5 @@
+// Windows: no console window when opened from the Start menu or at login.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 use claude_profile::{cli, gui};
 
 fn main() {
@@ -5,7 +7,12 @@ fn main() {
     // --hidden: opened at login, in the menu bar only.
     let hidden = args == ["--hidden"];
     match cli::parse(&args) {
-        Some(cmd) if !hidden => std::process::exit(cli::run(cmd)),
+        Some(cmd) if !hidden => {
+            // Typed in a shell: write there.
+            #[cfg(windows)]
+            claude_profile::win::attach_console();
+            std::process::exit(cli::run(cmd))
+        }
         _ => gui::run(hidden),
     }
 }
