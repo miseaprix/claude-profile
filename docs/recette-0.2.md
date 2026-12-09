@@ -1,0 +1,49 @@
+# Recette 0.2.0 (Windows, 9 décembre 2026)
+
+Windows 11, Claude Desktop 18.35363.2.0 (paquet MSIX), Claude Code installé par npm.
+
+## Vérifié
+
+- 66 tests passent sous Windows (`cargo test`).
+- Installeur NSIS `claude-profile_0.2.0_x64-setup.exe` installé pour le seul utilisateur, sans droits administrateur, dans `%LOCALAPPDATA%\claude-profile`.
+- Profil passerelle « Essai Z » sur une fausse passerelle locale (fausse clé) :
+  - créé en ligne de commande ;
+  - raccourci « Claude Essai Z » dans le menu Démarrer, icône verte ;
+  - Claude ouvert avec `--user-data-dir` sur `~\.claude-profile\essai-z\desktop` ;
+  - config passerelle dans `~\.claude-profile\essai-z\local\Claude-3p` ;
+  - le vrai `%LOCALAPPDATA%\Claude-3p` est resté vide.
+- Bouton Terminal d'Essai Z : Claude Code lancé dans une nouvelle console, données dans `~\.claude-essai-z`.
+- Profil passerelle de mission, créé depuis l'app installée comme un nouvel utilisateur :
+  - question « test » posée dans l'onglet Code, réponse reçue de la vraie passerelle ;
+  - session rangée dans le dossier Claude Code du profil, rien dans `~\.claude` ;
+  - Claude perso (compte Max) resté ouvert à côté, sans redémarrage.
+- Fenêtres du profil : identité `claude-profile.<id>` posée par la surveillance, bouton séparé dans la barre des tâches.
+- Profil par défaut détecté « Ouvert » ; Claude Code trouvé dans le dossier npm.
+
+## Pas vérifié
+
+- Compilation et tests sur macOS après le port : à refaire sur un Mac avant de fusionner.
+- Connexion d'un second compte claude.ai (lien `claude://`) : pas testée sous Windows.
+- Cowork dans un profil compte.
+- Mise à jour de Claude Desktop pendant qu'un profil est ouvert.
+- `claude-profile cli <id>` tapé dans un terminal (voir limites).
+- Usage restant d'une vraie passerelle : affiché « indisponible », adresse d'usage non vérifiée.
+- Suppression d'un profil vers la Corbeille depuis l'app installée.
+- Désinstallation.
+
+## Problèmes vus
+
+- Juste après l'installation, l'app ouverte par l'installeur n'affichait que le profil par défaut. Après un redémarrage de l'app, tous les profils étaient là. Cause non trouvée.
+- Premier essai de la passerelle de mission : `ERR_NAME_NOT_RESOLVED`, puis réussite au nouvel essai. Probablement le proxy ou le VPN de l'entreprise pas encore connecté, pas l'app.
+- Dans le profil passerelle, « Impossible de télécharger Claude Code » (`downloads.claude.ai` bloqué par le réseau) au même moment.
+- « Relancer pour mettre à jour » s'affiche dans un profil passerelle malgré `disableAutoUpdates`.
+
+## Limites connues
+
+- Cowork ne marche pas dans un profil passerelle : Claude cherche ses fichiers de machine virtuelle dans le vrai `%LOCALAPPDATA%\Claude-3p`.
+- Chaque profil passerelle a ses propres caches : Claude peut y retélécharger environ 9 Go.
+- L'app ne crée pas le fichier `.env` : il faut l'écrire avant, avec `ANTHROPIC_BASE_URL` et `ANTHROPIC_AUTH_TOKEN`.
+- L'exe est une app graphique : PowerShell et cmd n'attendent pas `claude-profile cli <id>`, la console est partagée. Le bouton Terminal n'a pas ce problème.
+- Installeur non signé : SmartScreen demande « Exécuter quand même ».
+- Le pourcentage d'usage s'affiche dans l'info-bulle de l'icône, pas à côté de l'icône.
+- Claude Code installé ailleurs que sur le PATH, dans `~\.local\bin` ou dans le dossier npm n'est pas trouvé.
