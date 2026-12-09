@@ -9,12 +9,12 @@ Claude Desktop 18.35363.2 (MSIX), Windows 11 Pro 26300, x64, sans droits adminis
 | 1. Lancement direct de `WindowsApps\…\app\Claude.exe` | Marche avec `--user-data-dir`, sans administrateur, aussi depuis un processus extérieur à Claude. Le processus garde l'identité du paquet | Pas de copie |
 | 2. Instances côte à côte | Trois instances ensemble (habituelle + deux essais), données séparées | Approche retenue |
 | 2. Même profil lancé deux fois | Le second processus s'arrête seul | Pas de doublon, contrairement à macOS |
-| 2. Onglet Code et `CLAUDE_CONFIG_DIR` | **À vérifier** : il faut envoyer un message dans l'onglet Code | Bloquant pour le code |
+| 2. Onglet Code et `CLAUDE_CONFIG_DIR` | Session écrite dans `CLAUDE_CONFIG_DIR/projects`, **aucune trace dans `.claude`**, requêtes avec la clé du profil. Claude Code est installé à part dans chaque profil | **Isolation validée** |
 | Données sous `%APPDATA%` | Redirigées vers `%LOCALAPPDATA%\Packages\Claude_…\LocalCache\Roaming`, invisibles au chemin demandé depuis une autre app | Risque de les perdre si Claude est désinstallé : préférer un dossier hors de `AppData` |
 | Données hors de `AppData` | Écrites au vrai chemin | — |
 | 3. Configuration passerelle | Lu : `%LOCALAPPDATA%\Claude-3p`, quel que soit `--user-data-dir` ; toutes les données du mode passerelle y vont aussi. Le manifeste exclut ce dossier de la redirection | Ne jamais y écrire : le Claude habituel passerait en mode passerelle |
 | 3. Une passerelle par profil | Marche en donnant au processus son propre `LOCALAPPDATA` : configuration lue, données dans `<LOCALAPPDATA du profil>\Claude-3p`, vrai `Claude-3p` resté vide. `--user-data-dir` reste vide mais sert à reconnaître l'instance. Clé chiffrée par Claude (DPAPI) | Non documenté par Anthropic, peut changer |
-| 3. Effet sur les outils de l'onglet Code | **À vérifier** : ils peuvent hériter de ce `LOCALAPPDATA`. Parade essayée sur un des deux profils : `env.LOCALAPPDATA` dans son `settings.json` | — |
+| 3. Effet sur les outils de l’onglet Code | Ils voient le `LOCALAPPDATA` du profil. `env.LOCALAPPDATA` dans `settings.json` ne le change pas (vu par un hook `SessionStart`) | Caches et outils qui dépendent de `%LOCALAPPDATA%` séparés par profil : à réserver aux profils passerelle |
 | 3. Clés `SOFTWARE\Policies\Claude` | Absentes sur ce PC, priorité non testée | — |
 | 4. Barre des tâches | Un autre processus donne à chaque fenêtre un `AppUserModelID` et une icône (`SHGetPropertyStoreForWindow`) : **un bouton par profil, avec son icône**, séparé du Claude habituel (vu le 2026-12-09) | À reposer à chaque nouvelle fenêtre |
 | 4. Zone près de l’horloge | Chaque instance ajoute sa propre icône Claude, toutes identiques | Non modifiable de l’extérieur |
