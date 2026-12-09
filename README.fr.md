@@ -2,9 +2,21 @@
 
 [English](README.md)
 
-Plusieurs Claude côte à côte sur le même Mac : compte perso, passerelle API, clients. Chaque profil a son icône, ses conversations et son historique Claude Code.
+Plusieurs Claude côte à côte sur le même ordinateur : compte perso, passerelle API, clients. Chaque profil a son icône, ses conversations et son historique Claude Code.
 
-Projet personnel, non affilié à Anthropic. macOS 14 ou plus. Windows et Linux sont prévus.
+Projet personnel, non affilié à Anthropic. macOS 14 ou plus, ou Windows 11 avec Claude Desktop du Microsoft Store ou de claude.ai. Linux est prévu.
+
+## Sous Windows
+
+La fenêtre des profils : ton Claude habituel, un profil passerelle avec son budget du mois, un profil d'essai arrêté.
+
+![claude-profile sous Windows](docs/images/windows-profiles.png)
+
+Un profil passerelle ouvre son propre Claude, à côté de ton Claude habituel, avec son propre bouton dans la barre des tâches.
+
+![Un profil passerelle dans Claude Desktop](docs/images/windows-gateway.png)
+
+Installation avec `claude-profile_0.2.0_x64-setup.exe` (pour toi seul, sans droits administrateur). L'installeur n'est pas signé : SmartScreen demande de confirmer. Lance-le depuis l'Explorateur de fichiers, pas depuis le terminal de Claude Desktop.
 
 ## Installer
 

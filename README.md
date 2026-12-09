@@ -2,9 +2,21 @@
 
 [Français](README.fr.md)
 
-Run several Claudes side by side on the same Mac: personal account, API gateway, clients. Each profile has its own icon, conversations and Claude Code history.
+Run several Claudes side by side on the same computer: personal account, API gateway, clients. Each profile has its own icon, conversations and Claude Code history.
 
-Personal project, not affiliated with Anthropic. Requires macOS 14 or later. Windows and Linux are planned.
+Personal project, not affiliated with Anthropic. Requires macOS 14 or later, or Windows 11 with Claude Desktop from the Microsoft Store or claude.ai. Linux is planned.
+
+## On Windows
+
+The profiles window: your usual Claude, a gateway profile with its monthly budget, a stopped test profile.
+
+![claude-profile on Windows](docs/images/windows-profiles.png)
+
+A gateway profile opens its own Claude, next to your usual one, with its own button in the taskbar.
+
+![A gateway profile in Claude Desktop](docs/images/windows-gateway.png)
+
+Install with `claude-profile_0.2.0_x64-setup.exe` (current user only, no admin rights). The installer is not signed: SmartScreen asks you to confirm. Run it from File Explorer, not from Claude Desktop's terminal.
 
 ## Install
 
