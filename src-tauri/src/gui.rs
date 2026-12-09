@@ -34,7 +34,17 @@ fn languages(app: &AppHandle) -> HashMap<String, Strings> {
     let assets = app.asset_resolver();
     let names: Vec<String> = assets.iter().map(|(name, _)| name.trim_start_matches('/').to_string()).collect();
     let code = |n: &str| Some(n.strip_prefix("i18n/")?.strip_suffix(".json")?.to_string());
-    names.iter().filter_map(|n| Some((code(n)?, serde_json::from_slice(&assets.get(n.clone())?.bytes).ok()?))).collect()
+    names.iter().filter_map(|n| Some((code(n)?, for_this_system(serde_json::from_slice(&assets.get(n.clone())?.bytes).ok()?)))).collect()
+}
+
+/// `<key>_win` replaces `<key>` on Windows ("this Mac", "menu bar"…), and is dropped elsewhere.
+fn for_this_system(mut s: Strings) -> Strings {
+    let own: Vec<(String, String)> = s.iter().filter_map(|(k, v)| Some((k.strip_suffix("_win")?.to_string(), v.clone()))).collect();
+    s.retain(|k, _| !k.ends_with("_win"));
+    if cfg!(windows) {
+        s.extend(own);
+    }
+    s
 }
 
 #[cfg(target_os = "macos")]
@@ -441,8 +451,12 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
         .visible_on_all_workspaces(true)
         .visible(false)
         .build()?;
-    TrayIconBuilder::with_id("tray")
-        .icon_templated(tauri::include_image!("icons/tray.png"))
+    #[cfg(target_os = "macos")]
+    let tray = TrayIconBuilder::with_id("tray").icon_templated(tauri::include_image!("icons/tray.png"));
+    // The black template icon would vanish on a dark taskbar: the app icon instead.
+    #[cfg(windows)]
+    let tray = TrayIconBuilder::with_id("tray").icon(tauri::include_image!("icons/32x32.png"));
+    tray
         .tooltip("claude-profile")
         .menu(&tray_menu(app)?)
         .show_menu_on_left_click(false)
@@ -754,6 +768,14 @@ mod tests {
         assert_eq!(pick(None, &["de-DE", "fr-CA"]), "fr");
         assert_eq!(pick(Some("en"), &["fr-FR"]), "en");
         assert_eq!(pick(Some("xx"), &["fr-FR"]), "fr");
+    }
+
+    #[test]
+    fn windows_wording_replaces_mac_wording() {
+        let s: Strings = [("about", "Mac"), ("about_win", "PC"), ("quit", "Quit")].map(|(k, v)| (k.to_string(), v.to_string())).into();
+        let got = for_this_system(s);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got["about"], if cfg!(windows) { "PC" } else { "Mac" });
     }
 
     #[test]

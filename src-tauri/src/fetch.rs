@@ -27,7 +27,9 @@ fn search_dirs(home: &Path, path: &OsStr) -> Vec<PathBuf> {
 
 #[cfg(windows)]
 fn search_dirs(home: &Path, path: &OsStr) -> Vec<PathBuf> {
-    let usual = [home.join(r".local\bin"), home.join(r".claude\local")];
+    // npm puts a claude.cmd on PATH; the program it runs is this one.
+    let npm = home.join(r"AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\bin");
+    let usual = [home.join(r".local\bin"), npm, home.join(r".claude\local")];
     std::env::split_paths(path).chain(usual).collect()
 }
 
