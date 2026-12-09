@@ -16,7 +16,8 @@ Claude Desktop 18.35363.2 (MSIX), Windows 11 Pro 26300, x64, sans droits adminis
 | 3. Une passerelle par profil | Marche en donnant au processus son propre `LOCALAPPDATA` : configuration lue, données dans `<LOCALAPPDATA du profil>\Claude-3p`, vrai `Claude-3p` resté vide. `--user-data-dir` reste vide mais sert à reconnaître l'instance. Clé chiffrée par Claude (DPAPI) | Non documenté par Anthropic, peut changer |
 | 3. Effet sur les outils de l'onglet Code | **À vérifier** : ils peuvent hériter de ce `LOCALAPPDATA`. Parade essayée sur un des deux profils : `env.LOCALAPPDATA` dans son `settings.json` | — |
 | 3. Clés `SOFTWARE\Policies\Claude` | Absentes sur ce PC, priorité non testée | — |
-| 4. Barre des tâches | Un autre processus peut donner à la fenêtre un `AppUserModelID` et une icône (`SHGetPropertyStoreForWindow`) : accepté et relu. **À confirmer à l'œil** | À reposer à chaque nouvelle fenêtre |
+| 4. Barre des tâches | Un autre processus donne à chaque fenêtre un `AppUserModelID` et une icône (`SHGetPropertyStoreForWindow`) : **un bouton par profil, avec son icône**, séparé du Claude habituel (vu le 2026-12-09) | À reposer à chaque nouvelle fenêtre |
+| 4. Zone près de l’horloge | Chaque instance ajoute sa propre icône Claude, toutes identiques | Non modifiable de l’extérieur |
 | 5. Mise à jour | Non observé. Le chemin contient la version ; le paquet est commun à toutes les instances | Chercher le chemin à chaque lancement |
 | 5. `disableAutoUpdates` | Respecté par les profils passerelle | — |
 | 5. Redémarrage après mise à jour | Non observé. Risque : un profil rouvert sans ses variables | Surveillance |
