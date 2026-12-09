@@ -18,6 +18,8 @@ Windows 11, Claude Desktop 18.35363.2.0 (paquet MSIX), Claude Code installé par
   - session rangée dans le dossier Claude Code du profil, rien dans `~\.claude` ;
   - Claude perso (compte Max) resté ouvert à côté, sans redémarrage.
 - Fenêtres du profil : identité `claude-profile.<id>` posée par la surveillance, bouton séparé dans la barre des tâches.
+- Usage de la vraie passerelle affiché (budget du mois en dollars, avance ou retard).
+- Après réinstallation hors du bac à sable : profils retrouvés, Réglages, Terminal et Afficher fonctionnent.
 - Profil par défaut détecté « Ouvert » ; Claude Code trouvé dans le dossier npm.
 
 ## Pas vérifié
@@ -27,7 +29,6 @@ Windows 11, Claude Desktop 18.35363.2.0 (paquet MSIX), Claude Code installé par
 - Cowork dans un profil compte.
 - Mise à jour de Claude Desktop pendant qu'un profil est ouvert.
 - `claude-profile cli <id>` tapé dans un terminal (voir limites).
-- Usage restant d'une vraie passerelle : affiché « indisponible », adresse d'usage non vérifiée.
 - Suppression d'un profil vers la Corbeille depuis l'app installée.
 - Désinstallation.
 
